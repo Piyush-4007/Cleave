@@ -44,6 +44,10 @@ def _apply_one(records: list[dict], fix: dict) -> list[dict]:
         for sg in ap.get("security_groups", []):
             if sg["uid"] in by_id:
                 by_id[sg["uid"]]["IngressRules"] = sg["ingress"]
+    elif kind == "deactivate_key":
+        for k in (by_id.get(ap["uid"]) or {}).get("AccessKeys") or []:
+            if k.get("AccessKeyId") in ap["key_ids"]:
+                k["Status"] = "Inactive"
     elif kind == "block_public":
         b = by_id.get(ap["uid"])
         if b is not None:

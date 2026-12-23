@@ -13,6 +13,7 @@ import threading
 import time
 from ..config import settings
 from ..paths.analysis import analyze, path_subgraph
+from ..credscan import enabled_locations
 from ..paths.graphview import graph_from_neo4j, graph_from_records
 from ..identity import caller_identity
 
@@ -116,6 +117,9 @@ def run_scan(mode: str, role_arn: str | None = None) -> dict:
             # Whether object contents were read for leaked keys this scan — off means the
             # credential-in-storage paths were not looked for, not that there are none.
             "credscan": bool(settings.cleave_credscan),
+            "credscan_locations": enabled_locations(
+                settings.cleave_credscan, settings.cleave_credscan_parameters,
+                settings.cleave_credscan_secrets),
             **caller_identity(scan["arn"], g),
         }
         # Persist it, so a restart (or the desktop app reopening) shows this scan again.

@@ -105,6 +105,13 @@
     "cis": null,
     "remediation": "Deactivate the exposed key immediately, delete the object, and rotate anything the key could reach."
   },
+  "CRED.KEY_IN_SETTINGS": {
+    "title": "AWS access key stored in a service's settings",
+    "severity": "critical",
+    "service": "IAM",
+    "cis": null,
+    "remediation": "Deactivate the key, remove it from the settings, and give the workload a role instead of a saved key."
+  },
   "S3.PUBLIC_BUCKET": {
     "title": "S3 bucket is publicly accessible",
     "severity": "critical",

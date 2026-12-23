@@ -521,7 +521,41 @@ def _fix_can_reach(edge: dict, g) -> Fix:
         apply={"kind": "narrow_sg", "security_groups": apply_sgs})
 
 
+def _fix_credential(edge: dict, g) -> Fix:
+    """Switch the leaked key off. Exact and reversible, and it kills every copy at once --
+    deleting the copy Cleave found would leave the key working wherever else it went."""
+    holder, owner = edge["frm"], edge["to"]
+    found = [c for c in (g[holder][owner]["candidates"] if g.has_edge(holder, owner) else [])
+             if c["rel"] == "CONTAINS_CREDENTIAL"]
+    keys = found[0].get("key_ids") if found else None
+    user = _rec(g, owner).get("UserName")
+    if not keys or not user:
+        return _guidance(edge, f"An access key for {_short(owner)} is stored in {_short(holder)}. "
+                         "Deactivate the key, remove it from there, and give the workload a role instead.",
+                         "Anything still using the key stops working.", target=owner,
+                         title=f"Deactivate the leaked key of {_short(owner)}")
+    blocks = []
+    for key in keys:
+        label = _tf_name(f"{user}_{key}")
+        blocks.append(f"# Cleave: switch off the leaked key {key} of {user}\n"
+                      + _import_block("aws_iam_access_key", label, key)
+                      + f'resource "aws_iam_access_key" "{label}" {{\n'
+                      f'  user   = "{user}"\n  status = "Inactive"\n\n'
+                      "  lifecycle {\n    prevent_destroy = true\n  }\n}\n")
+    return Fix(
+        rel=edge["rel"], target=owner,
+        title=f"Deactivate the leaked key of {user}",
+        note=f"{', '.join(keys)} belongs to {user} and is stored in {_short(holder)}, where "
+             "others can read it. This switches the key off. Afterwards, remove it from "
+             f"{_short(holder)} and use a role there instead of a saved key.",
+        impact=f"Everything still using this key stops working, {_short(holder)} included. "
+               "Check when the key was last used first. It can be switched back on.",
+        confidence="templated", terraform="\n".join(blocks),
+        apply={"kind": "deactivate_key", "uid": owner, "key_ids": keys})
+
+
 _TEMPLATES = {
+    "CONTAINS_CREDENTIAL": _fix_credential,
     "GRANTS_ADMIN": _fix_grants_admin,
     "CAN_TAKE_OVER": _fix_takeover,
     "CAN_JOIN_GROUP": _fix_takeover,

@@ -32,7 +32,9 @@ log = logging.getLogger("cleave.paths.access")
 #   policy_field      the record field holding the resource-based policy, if any
 #
 # Deliberately small. Each entry is one concrete, defensible attacker action — not a
-# guess at what "access" means in general.
+# guess at what "access" means in general. A list means any one of the actions is enough.
+# `kms_field` names the record field with the key the value is encrypted under: a
+# customer-managed key means the reader needs kms:Decrypt on it as well.
 ACCESS_MODEL = {
     "S3Bucket": {
         "CAN_READ":  {"action": "s3:GetObject", "resource": "{uid}/*"},
@@ -42,8 +44,27 @@ ACCESS_MODEL = {
     "SecretsManagerSecret": {
         "CAN_READ": {"action": "secretsmanager:GetSecretValue", "resource": "{uid}"},
         "policy_field": "ResourcePolicy",
+        "kms_field": "KmsKeyId",
+    },
+    "SsmParameter": {
+        "CAN_READ": [{"action": "ssm:GetParameter", "resource": "{uid}"},
+                     {"action": "ssm:GetParameters", "resource": "{uid}"}],
+        "kms_field": "KmsKeyId",
+    },
+    # Settings that ordinary describe calls hand back, environment variables included.
+    "CodeBuildProject": {
+        "CAN_READ": {"action": "codebuild:BatchGetProjects", "resource": "{uid}"},
+    },
+    "EcsTaskDefinition": {
+        "CAN_READ": {"action": "ecs:DescribeTaskDefinition", "resource": "*"},
+    },
+    "Ec2Instance": {
+        "CAN_READ": {"action": "ec2:DescribeInstanceAttribute", "resource": "{arn}"},
     },
     "LambdaFunction": {
+        "CAN_READ": [{"action": "lambda:GetFunctionConfiguration", "resource": "{uid}"},
+                     {"action": "lambda:GetFunction", "resource": "{uid}"},
+                     {"action": "lambda:ListFunctions", "resource": "*"}],
         # Overwrite the code and it runs as the function's execution role. This is why
         # EXECUTES_AS matters: the write is the step that reaches the role.
         "CAN_WRITE": {"action": "lambda:UpdateFunctionCode", "resource": "{uid}"},
@@ -60,13 +81,39 @@ ACCESS_MODEL = {
         "policy_field": "Policy",
     },
 }
-# TODO: SsmParameter is skipped — its `_id` is "<region>:<Name>", not an ARN, so there is
-# nothing correct to evaluate an IAM Resource match against. Fix in the collector (build
-# arn:aws:ssm:<region>:<account>:parameter/<name>) rather than guessing an ARN here.
+_FIELDS = ("policy_field", "kms_field", "key_policy_authoritative")
 # TODO: RdsInstance is skipped — database contents are not IAM-gated in the general case,
 # so there is no read action to evaluate. Network reachability already covers RDS.
 
 PRINCIPAL_LABELS = ("IamUser", "IamRole")
+
+
+def step_leads_on(rel_in: str, label: str, rel_out: str) -> bool:
+    """Does arriving at a `label` resource by `rel_in` let an attacker leave by `rel_out`?
+
+    Two nodes being connected is not enough for data access. Reading a function's settings
+    shows the key stored in them, but does not make you its role; writing objects to a bucket
+    does not show you the ones already there. Overwriting a function's code does both."""
+    if rel_in == "CAN_READ":
+        return rel_out == "CONTAINS_CREDENTIAL"
+    if rel_in == "CAN_WRITE" and label == "S3Bucket":
+        return rel_out != "CONTAINS_CREDENTIAL"
+    return True
+
+
+def _decrypt_check(g, docs, record, field, p_uid, guard):
+    """(allowed, bucket, note) for the kms:Decrypt a customer-managed key adds. An
+    AWS-managed key needs nothing extra: its policy lets the service decrypt for the caller."""
+    key = record.get(field or "")
+    if not key or "alias/aws/" in key:
+        return True, "Certain", ""
+    node = next((n for n, d in g.nodes(data=True) if d.get("label") == "KmsKey"
+                 and (n == key or n.endswith(f"/{key}"))), None)
+    if node is None:
+        return True, "Possible", f"; also needs kms:Decrypt on {key}, which could not be checked"
+    res = is_allowed_kms(docs, "kms:Decrypt", node, g.nodes[node]["record"].get("Policy"),
+                         principal=p_uid, **guard)
+    return res.decision is Decision.ALLOW, res.bucket, " and kms:Decrypt on its key"
 
 
 def effective_policy_docs(g, uid: str) -> list[dict]:
@@ -131,9 +178,10 @@ def expansion_targets(g, traversable: set[str], sink_uids: frozenset[str] = froz
     return targets
 
 
-def access_edges(g, principal_uids, target_uids) -> list[dict]:
+def access_edges(g, principal_uids, target_uids, useful=None) -> list[dict]:
     """Evaluate each (principal, target) pair and emit the CAN_READ/CAN_WRITE edges that
-    genuinely hold. One `is_allowed` call per pair per access kind."""
+    genuinely hold. `useful(target, rel)` can rule out an access kind that leads nowhere
+    before it is evaluated."""
     edges: list[dict] = []
     evaluated = 0
     for p_uid in principal_uids:
@@ -149,22 +197,34 @@ def access_edges(g, principal_uids, target_uids) -> list[dict]:
             res_policy = record.get(model.get("policy_field") or "") or None
             authoritative = model.get("key_policy_authoritative")
             for rel, spec in model.items():
-                if rel in ("policy_field", "key_policy_authoritative"):
+                if rel in _FIELDS or (useful and not useful(t_uid, rel)):
                     continue
-                evaluated += 1
-                res_arn = spec["resource"].format(uid=t_uid)
-                if authoritative:
-                    res = is_allowed_kms(docs, spec["action"], res_arn, res_policy,
-                                         principal=p_uid, **guard)
-                else:
-                    res = is_allowed(docs, spec["action"], res_arn,
-                                     resource_policy=res_policy, principal=p_uid, **guard)
-                if res.decision is not Decision.ALLOW:
+                best = None                         # (result, action): Certain wins
+                for way in spec if isinstance(spec, list) else [spec]:
+                    evaluated += 1
+                    res_arn = way["resource"].format(uid=t_uid, arn=record.get("Arn") or t_uid)
+                    if authoritative:
+                        res = is_allowed_kms(docs, way["action"], res_arn, res_policy,
+                                             principal=p_uid, **guard)
+                    else:
+                        res = is_allowed(docs, way["action"], res_arn,
+                                         resource_policy=res_policy, principal=p_uid, **guard)
+                    if res.decision is Decision.ALLOW and (best is None or
+                                                           best[0].bucket != "Certain"):
+                        best = (res, way["action"])
+                    if best and best[0].bucket == "Certain":
+                        break
+                if best is None:
+                    continue
+                res, action = best
+                ok, kms_bucket, note = _decrypt_check(g, docs, record, model.get("kms_field"),
+                                                      p_uid, guard)
+                if not ok:
                     continue
                 edges.append({"frm": p_uid, "to": t_uid, "rel": rel, "props": {
-                    "reason": f"can call {spec['action']} — {res.reason}",
+                    "reason": f"can call {action}{note} — {res.reason}",
                     "evidence": f"{p_uid}#effective-policies",
-                    "confidence": res.bucket,
+                    "confidence": "Possible" if "Possible" in (res.bucket, kms_bucket) else res.bucket,
                     "discovered_by": "paths.access",
                 }})
     log.debug("access expansion: %d evaluations -> %d edges", evaluated, len(edges))

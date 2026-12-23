@@ -91,6 +91,9 @@ function AccountCard({ data, busy, onRescan, onSwitch, onDisconnect }: {
             {" · "}{n} attack path{n === 1 ? "" : "s"}
           </span>
         </Row>
+        {s.credscan_locations && (
+          <Row label="Looked for leaked keys in">{s.credscan_locations.join(", ")}</Row>
+        )}
       </dl>
 
       {s.admin_credentials && (

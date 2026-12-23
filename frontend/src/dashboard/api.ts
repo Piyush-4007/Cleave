@@ -66,6 +66,7 @@ export interface ScanInfo {
   admin_credentials?: boolean | null;
   resources?: number;
   duration_s?: number;
+  credscan_locations?: string[]; // where this scan looked for leaked keys
 }
 
 export type Severity = "critical" | "high" | "medium" | "low" | "info";

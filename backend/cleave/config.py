@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     # default: the user opts in by adding s3:GetObject to the role AND setting this true.
     # See docs/opt-in-credscan.md.
     cleave_credscan: bool = False
+    # The same, for values in SSM Parameter Store (ssm:GetParameters) and Secrets Manager
+    # (secretsmanager:GetSecretValue). Separate switches: each needs its own permission.
+    cleave_credscan_parameters: bool = False
+    cleave_credscan_secrets: bool = False
     # Scan concurrency: threads per fan-out (regions, IAM principals, S3 buckets). The scan
     # is network-bound, so this mostly trades wall-clock for API rate. 1 = fully serial.
     cleave_scan_workers: int = 16

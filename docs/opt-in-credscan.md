@@ -1,4 +1,46 @@
-# Opt-in: credential-in-content scanning
+# Leaked-key detection: what is always on, and what you opt in to
+
+| Where a key can be left | Read with | Default |
+|---|---|---|
+| Lambda environment variables | `lambda:ListFunctions` | On |
+| CodeBuild environment variables and buildspec | `codebuild:BatchGetProjects` | On |
+| ECS task-definition environment (newest revision of each family) | `ecs:DescribeTaskDefinition` | On |
+| EC2 user data | `ec2:DescribeInstanceAttribute` | On |
+| S3 objects | `s3:GetObject` | Off: `CLEAVE_CREDSCAN=true` |
+| SSM parameter values | `ssm:GetParameters` | Off: `CLEAVE_CREDSCAN_PARAMETERS=true` |
+| Secrets Manager values | `secretsmanager:GetSecretValue` | Off: `CLEAVE_CREDSCAN_SECRETS=true` |
+
+The first four come back from the ordinary describe calls a read-only auditor already makes.
+The last three read stored contents, which the default role cannot do, so each is a separate
+switch and needs its own permission added to the role.
+
+The same rules hold everywhere:
+
+- Only the **key ID**, where it was found and whose key it is are kept. Never the secret, and
+  never the value it was found in.
+- A key that is **switched off** makes no path.
+- A key ID with **no secret beside it** is reported as Possible, not Certain: an ID alone
+  cannot be used.
+
+To opt in to parameters and secrets, add this to the `CleaveAudit` role, scoped down if you can.
+A value encrypted under your own KMS key also needs `kms:Decrypt` on that key; without it that
+value is skipped.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "CleaveStoredValueScan",
+    "Effect": "Allow",
+    "Action": ["ssm:GetParameters", "secretsmanager:GetSecretValue"],
+    "Resource": "*"
+  }]
+}
+```
+
+The rest of this page covers S3 objects.
+
+## S3 objects
 
 Cleave can find attack paths that begin with a **credential exposed in storage** — an
 access key sitting in a `.env` or config file in an S3 bucket, which unlocks a principal

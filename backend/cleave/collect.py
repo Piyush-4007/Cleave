@@ -82,12 +82,9 @@ def collect_records(session, credscan: bool = False) -> dict:
     collected = run_collectors(base.Context(session))
     log.info("collected in %.1fs", time.perf_counter() - t)
 
-    findings: list = []
-    if credscan:
-        from . import credscan as _cs
-        owners = _cs.access_key_owners(collected.get("iam", []))
-        findings = base.safe("credscan",
-                             lambda: _cs.scan_buckets(session, collected.get("s3", []), owners))
+    from . import credscan as _cs
+    findings = _cs.scan_stored(session, collected, credscan, settings.cleave_credscan_parameters,
+                               settings.cleave_credscan_secrets)
 
     records = [r for recs in collected.values() for r in recs]
     return {
@@ -116,27 +113,28 @@ def run() -> dict[str, int]:
     collected = run_collectors(ctx)
     log.info("collected in %.1fs", time.perf_counter() - t)
 
-    # Credential-in-content scan. OFF by default: it reads S3 object bodies (s3:GetObject),
-    # which the default read-only role does not grant, so running it unconditionally would
-    # spray AccessDenied. The user opts in (docs/opt-in-credscan.md) once they have added
-    # the grant. Findings map a leaked key to its owning principal; the secret is never
-    # stored (credscan keeps only the key ID).
-    if settings.cleave_credscan:
-        from . import credscan
-        owners = credscan.access_key_owners(collected.get("iam", []))
-        findings = base.safe("credscan",
-                             lambda: credscan.scan_buckets(session, collected.get("s3", []), owners))
+    # Stored-content scans (S3 objects, SSM parameters, secrets). OFF by default: each reads
+    # contents the default read-only role does not grant, so running them unconditionally
+    # would spray AccessDenied. The user opts in (docs/opt-in-credscan.md) once they have
+    # added the grant. Findings map a leaked key to its owning principal; the secret is never
+    # stored (credscan keeps only the key ID). Keys in service settings need no opt-in: the
+    # collectors have already looked.
+    from . import credscan
+    on = (settings.cleave_credscan, settings.cleave_credscan_parameters,
+          settings.cleave_credscan_secrets)
+    findings = credscan.scan_stored(session, collected, *on)
+    if any(on):
         log.info("  %-12s %d findings", "credscan", len(findings))
     else:
-        findings = []
-        log.info("  %-12s disabled (set CLEAVE_CREDSCAN=true + grant s3:GetObject to enable)",
+        log.info("  %-12s stored contents not read (see docs/opt-in-credscan.md to enable)",
                  "credscan")
     meta = {
         "account": ident.get("Account", ""), "arn": ident.get("Arn", ""), "mode": "cli",
         "scanned_at": datetime.now(timezone.utc).isoformat(),
         "duration_s": round(time.perf_counter() - t, 1),
         "resources": sum(len(recs) for recs in collected.values()),
-        "credscan": bool(settings.cleave_credscan)}
+        "credscan": bool(settings.cleave_credscan),
+        "credscan_locations": credscan.enabled_locations(*on)}
     summary = write_raw(outdir, collected, findings, meta=meta)
     log.info("wrote %d collectors -> %s", len(summary), outdir)
     _record_history(collected, findings, meta)

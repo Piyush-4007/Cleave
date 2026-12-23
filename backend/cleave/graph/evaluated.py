@@ -16,7 +16,7 @@ from ..iam.guardrails import ORG_ID, boundary_below_full_admin, guardrails, scp_
 from ..iam.catalogue import (ADMIN_EQUIVALENT_ACTIONS, POLICY_VERSION_ACTIONS,
                              LAUNCH_SERVICES, TAKEOVER_ACTIONS)
 from ..reachability.engine import compute_reach
-from ..credscan import credential_edges
+from ..credscan import access_key_owners, credential_edges, inactive_keys, record_findings
 
 
 def _edge(frm, to, rel, reason, evidence, confidence, by="iam.evaluator.v2", **extra):
@@ -520,6 +520,7 @@ def compute_evaluated_edges(records: list[dict], cred_findings: list[dict] = ())
     # ---- CAN_REACH (Internet -> resource) ----
     edges += compute_reach(records)
 
-    # ---- CONTAINS_CREDENTIAL (bucket -> owning principal) ----
-    edges += credential_edges(list(cred_findings))
+    # ---- CONTAINS_CREDENTIAL (whatever holds a key -> the key's owner) ----
+    found = [*cred_findings, *record_findings(records, access_key_owners(records))]
+    edges += credential_edges(found, inactive_keys(records))
     return edges

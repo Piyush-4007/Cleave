@@ -54,7 +54,7 @@
   "remediation_fixes": {
     "_comment": "Plain-English fix per edge type, shown next to the cut. Phase 8 turns the chosen cut into an actual Terraform patch.",
     "CAN_REACH": "restrict the security group / remove the public IP so the internet cannot reach it",
-    "CONTAINS_CREDENTIAL": "rotate the exposed key and remove it from the object",
+    "CONTAINS_CREDENTIAL": "deactivate the exposed key and remove it from where it is stored",
     "CAN_READ": "scope the identity/bucket policy so this principal can no longer read it",
     "CAN_WRITE": "scope the policy so this principal can no longer modify it",
     "GRANTS_ADMIN": "scope the admin-equivalent action to specific resources, or detach the policy",

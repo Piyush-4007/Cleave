@@ -27,7 +27,7 @@ NODE_LABELS = {
     "IamCredentialReport", "IamPasswordPolicy", "IamAccountSummary", "EbsVolume",
     "EbsDefaults", "CloudTrailTrail", "CloudTrailStatus",
     # role-carrying workloads + resource-policy holders (1 Oct)
-    "GlueJob", "SageMakerNotebook", "CodeBuildProject", "EcsService",
+    "GlueJob", "SageMakerNotebook", "CodeBuildProject", "EcsService", "EcsTaskDefinition",
     "SnsTopic", "SqsQueue", "EcrRepository",
     "DynamoDbTable", "ApiGatewayApi", "EksCluster",
     "ElasticIp", "NatGateway",

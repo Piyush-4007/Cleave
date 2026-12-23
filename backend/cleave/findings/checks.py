@@ -284,13 +284,28 @@ def role_cross_account(ctx):
 
 # ---- credentials exposed in content ----------------------------------------------------
 
-@check("CRED.KEY_IN_S3")
-def key_in_s3(ctx):
+def _stored_keys(ctx, in_s3: bool):
     for b, owner, d in sorted(ctx.g.edges(data=True), key=lambda e: (e[0], e[1])):
+        if (ctx.g.nodes[b].get("label") == "S3Bucket") is not in_s3:
+            continue
         for c in d["candidates"]:
             if c["rel"] == "CONTAINS_CREDENTIAL":
-                yield Hit(b, c.get("reason") or "access key id found in object content",
-                          nodes=[b, owner], name=b.split(":::")[-1])
+                yield b, owner, c
+
+
+@check("CRED.KEY_IN_S3")
+def key_in_s3(ctx):
+    for b, owner, c in _stored_keys(ctx, in_s3=True):
+        yield Hit(b, c.get("reason") or "access key id found in object content",
+                  nodes=[b, owner], name=b.split(":::")[-1])
+
+
+@check("CRED.KEY_IN_SETTINGS")
+def key_in_settings(ctx):
+    for b, owner, c in _stored_keys(ctx, in_s3=False):
+        r = ctx.g.nodes[b].get("record") or {}
+        yield Hit(b, c.get("reason") or "access key id found in the settings", nodes=[b, owner],
+                  name=r.get("Name") or r.get("FunctionName") or b.split("/")[-1], region=r.get("Region"))
 
 
 # ---- S3 ----------------------------------------------------------------------------------

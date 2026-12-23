@@ -13,7 +13,7 @@ raising the hop limit is the handbook's named trap.
 """
 from __future__ import annotations
 import networkx as nx
-from .access import access_edges, expansion_targets
+from .access import ACCESS_MODEL, access_edges, expansion_targets, step_leads_on
 from .endpoints import PRINCIPAL_LABELS, find_sinks, find_sources, holds_full_admin
 from .model import AttackPath, Hop, Sink, Source
 
@@ -137,11 +137,29 @@ def _best_candidate(candidates: list[dict]) -> dict:
                                           REL_RANK.get(c["rel"], 99)))
 
 
+def _usable(g: nx.DiGraph, nodes: list[str], i: int, came_by: str | None) -> list[dict]:
+    """The relationships that work as hop `i` here: ones the previous step leads into, and
+    that lead into some relationship of the next step."""
+    a, b = nodes[i], nodes[i + 1]
+    here = [c for c in g[a][b]["candidates"]
+            if came_by is None or step_leads_on(came_by, g.nodes[a].get("label"), c["rel"])]
+    if i + 2 >= len(nodes):
+        return here
+    onward = [c["rel"] for c in g[b][nodes[i + 2]]["candidates"]]
+    return [c for c in here
+            if any(step_leads_on(c["rel"], g.nodes[b].get("label"), r) for r in onward)]
+
+
+def _walkable(g: nx.DiGraph, nodes: list[str]) -> bool:
+    """Connected nodes are not always a route: see step_leads_on."""
+    return all(_usable(g, nodes, i, None) for i in range(len(nodes) - 1))
+
+
 def _materialise(g: nx.DiGraph, nodes: list[str], source: Source, sink: Sink) -> AttackPath:
     hops = []
-    for a, b in zip(nodes, nodes[1:]):
+    for i, (a, b) in enumerate(zip(nodes, nodes[1:])):
         candidates = g[a][b]["candidates"]
-        c = _best_candidate(candidates)
+        c = _best_candidate(_usable(g, nodes, i, hops[-1].rel if hops else None) or candidates)
         hops.append(Hop(
             frm=a, to=b, rel=c["rel"],
             reason=c.get("reason", ""), evidence=c.get("evidence", ""),
@@ -165,7 +183,12 @@ def _expand_access(sub: nx.DiGraph, sources, sinks, g: nx.DiGraph | None = None)
         return 0
     # read principals' policies from `g`: a bounded principal's conduits may be absent
     # from the search graph, but its data access is still evaluated (with the boundary)
-    edges = access_edges(g if g is not None else sub, [s.uid for s in sources], targets)
+    def useful(uid: str, rel: str) -> bool:
+        return uid in sink_uids or any(
+            step_leads_on(rel, sub.nodes[uid].get("label"), c["rel"])
+            for _, _t, d in sub.out_edges(uid, data=True) for c in d["candidates"])
+
+    edges = access_edges(g if g is not None else sub, [s.uid for s in sources], targets, useful)
     for e in edges:
         _add_edge(sub, e)
     return len(edges)
@@ -190,7 +213,7 @@ def _stops_at_first_admin(sub: nx.DiGraph, nodes, already_admin) -> bool:
     rest = nodes[first + 1:]
     # after the admin identity, only its own policy link(s) down to the sink may follow
     return all(sub.nodes[n].get("label") not in PRINCIPAL_LABELS
-               and sub.nodes[n].get("label") not in ("LambdaFunction", "Ec2Instance", "S3Bucket")
+               and sub.nodes[n].get("label") not in ACCESS_MODEL
                for n in rest[:-1])
 
 
@@ -224,6 +247,8 @@ def find_paths(g: nx.DiGraph, sources=None, sinks=None,
                     if len(nodes) - 1 > max_hops:
                         break  # yielded shortest-first, so everything after is longer too
                     if already_admin.intersection(nodes[1:-1]) and                             not _stops_at_first_admin(sub, nodes, already_admin):
+                        continue
+                    if not _walkable(sub, nodes):
                         continue
                     found.append(_materialise(sub, nodes, src, sink))
                     taken += 1

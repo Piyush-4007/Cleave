@@ -9,6 +9,7 @@ matters here; everything else is context.
 """
 from __future__ import annotations
 from .base import collector, paginate
+from ..credscan import env_fields, scan_fields
 
 
 @collector("glue")
@@ -56,9 +57,15 @@ def collect_codebuild(ctx) -> list[dict]:
         names = list(paginate(cb, "list_projects", "projects"))
         for i in range(0, len(names), 100):  # batch_get_projects takes <=100 names
             for p in cb.batch_get_projects(names=names[i:i + 100]).get("projects", []):
+                # PARAMETER_STORE / SECRETS_MANAGER variables hold a name, not a value
+                env = {v["name"]: v.get("value")
+                       for v in (p.get("environment") or {}).get("environmentVariables", [])
+                       if v.get("type", "PLAINTEXT") == "PLAINTEXT"}
+                spec = (p.get("source") or {}).get("buildspec")
                 out.append({
                     "_type": "CodeBuildProject", "_id": p.get("arn") or p["name"],
                     "Region": region, "Name": p.get("name"), "Role": p.get("serviceRole"),
+                    "CredentialHits": scan_fields([*env_fields(env), ("the buildspec", spec)]),
                     "SourceType": (p.get("source") or {}).get("type"),
                 })
         return out
@@ -94,5 +101,24 @@ def collect_ecs(ctx) -> list[dict]:
                         "DesiredCount": s.get("desiredCount"), "LaunchType": s.get("launchType"),
                         "Role": task_role, "ExecutionRole": exec_role,
                     })
+
+        # The settings themselves. Newest revision of each family: older ones stay readable,
+        # but an account can hold thousands and the newest is the one in use.
+        families = paginate(ecs, "list_task_definition_families", "families", status="ACTIVE")
+        for family in families:
+            try:
+                td = ecs.describe_task_definition(taskDefinition=family)["taskDefinition"]
+            except Exception:  # noqa: BLE001 - keep the others
+                continue
+            fields = []
+            for c in td.get("containerDefinitions", []):
+                env = {v["name"]: v.get("value") for v in c.get("environment", [])}
+                fields += env_fields(env)
+                fields.append(("the container command", " ".join(c.get("command") or [])))
+            out.append({
+                "_type": "EcsTaskDefinition", "_id": td["taskDefinitionArn"], "Region": region,
+                "Name": f"{td.get('family')}:{td.get('revision')}", "Role": td.get("taskRoleArn"),
+                "CredentialHits": scan_fields(fields),
+            })
         return out
     return ctx.per_region(in_region)

@@ -226,7 +226,8 @@ CASES = [
 def test_every_check_has_a_catalog_entry_and_a_test_case():
     cat = load_catalog()
     assert set(CHECKS) == set(cat), "checks and catalog.json must match one-to-one"
-    tested = {c[0] for c in CASES} | {"CRED.KEY_IN_S3"}   # CRED is covered via a path fixture below
+    tested = {c[0] for c in CASES} | {"CRED.KEY_IN_S3",   # covered via a path fixture below
+                                       "CRED.KEY_IN_SETTINGS"}   # test_credential_locations.py
     assert tested == set(CHECKS)
     for cid, meta in cat.items():
         assert meta["severity"] in ("critical", "high", "medium", "low", "info"), cid

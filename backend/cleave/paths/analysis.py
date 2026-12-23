@@ -23,7 +23,7 @@ LABEL_TO_TYPE = {
     "SecurityGroup": "sg", "Subnet": "subnet", "Vpc": "vpc", "IamInstanceProfile": "profile",
     "Principal": "principal",
     "GlueJob": "glue", "SageMakerNotebook": "sagemaker", "CodeBuildProject": "codebuild",
-    "EcsService": "ecs", "SnsTopic": "sns", "SqsQueue": "sqs", "EcrRepository": "ecr",
+    "EcsService": "ecs", "EcsTaskDefinition": "ecs", "SsmParameter": "secret", "SnsTopic": "sns", "SqsQueue": "sqs", "EcrRepository": "ecr",
     "DynamoDbTable": "dynamodb", "ApiGatewayApi": "apigw", "EksCluster": "eks",
 }
 

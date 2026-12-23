@@ -16,6 +16,7 @@ _NOUN = {
     "SecretsManagerSecret": "the stored secret", "GlueJob": "the data job",
     "SageMakerNotebook": "the notebook", "CodeBuildProject": "the build project",
     "EcsService": "the container service", "ApiGatewayApi": "the web API",
+    "EcsTaskDefinition": "the container settings", "SsmParameter": "the stored setting",
 }
 
 _ACTION = re.compile(r"'([A-Za-z0-9*]+:[A-Za-z0-9*]+)'")

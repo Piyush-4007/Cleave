@@ -31,6 +31,16 @@ def test_cleave_recall_and_no_benign_path(seed):
             f"benign-only path from {p.source.uid}: {p.nodes}"
 
 
+def test_the_settings_credential_plant_is_found_by_its_intended_route():
+    scn = generate(seed=3, n_benign=160, n_paths=6)
+    m = next(m for m in scn["manifest"] if m["template"] == "settings_cred")
+    paths = find_paths(graph_from_records(scn["records"], scn["cred_findings"]))
+    assert m["hops"] in [[h.rel for h in p.hops] for p in paths if p.source.uid == m["source"]]
+    from cleave.benchmark.generate import to_terraform
+    tf = "\n".join(to_terraform(scn).values())
+    assert 'resource "aws_codebuild_project"' in tf and "AWS_SECRET_ACCESS_KEY" in tf
+
+
 def test_scale_and_manifest_shape():
     scn = generate(seed=1, n_benign=250, n_paths=5)
     assert len(scn["records"]) >= 200                 # a realistically-sized account

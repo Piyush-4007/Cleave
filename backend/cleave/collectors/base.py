@@ -59,6 +59,7 @@ class Context:
         # boto3 Session.client() is not thread-safe; the clients it returns are.
         self._client_lock = threading.Lock()
         self._warmed: set[str] = set()
+        self._account: str | None = None
 
     def client(self, service: str, region: str | None = None):
         with self._client_lock:
@@ -96,6 +97,12 @@ class Context:
                 log.debug("region %s skipped: %s", region, e)
                 return []
         return [r for recs in self.map(one, self.regions()) for r in recs]
+
+    def account(self) -> str:
+        """The scanned account's id (cached), for building ARNs AWS does not hand back."""
+        if self._account is None:
+            self._account = self.client("sts").get_caller_identity()["Account"]
+        return self._account
 
     def regions(self) -> list[str]:
         """All enabled regions (cached)."""

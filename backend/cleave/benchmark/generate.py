@@ -188,8 +188,38 @@ class _Gen:
                     "token.actions.githubusercontent.com:sub": "repo:acme/infra:*"}}}]}})
         self._record_path("github_oidc", rid, ["HAS_ATTACHED", "GRANTS_ADMIN"])
 
+    def plant_settings_cred(self):
+        """A key left in a build project's environment, readable by anyone who can view it."""
+        u, proj, victim = self._id("viewer"), self._id("build"), self._id("release-bot")
+        uid, vid = f"{A}user/{u}", f"{A}user/{victim}"
+        pid = f"arn:aws:codebuild:us-east-1:{ACCOUNT}:project/{proj}"
+        role = f"{A}role/{proj}-role"
+        key = f"AKIA{self._n:016d}"
+        self.records.append({
+            "_type": "IamRole", "_id": role, "RoleName": f"{proj}-role", "AttachedPolicies": [],
+            "InlinePolicies": {"p": {"Statement": [
+                {"Effect": "Allow", "Action": ["logs:PutLogEvents"], "Resource": "*"}]}},
+            "TrustPolicy": {"Statement": [{"Effect": "Allow",
+                "Principal": {"Service": "codebuild.amazonaws.com"}, "Action": "sts:AssumeRole"}]}})
+        self.records.append({
+            "_type": "CodeBuildProject", "_id": pid, "Name": proj, "Region": "us-east-1",
+            "Role": role, "CredentialHits": [{"where": "environment variable AWS_ACCESS_KEY_ID",
+                                              "key_id": key, "key_type": "AKIA", "with_secret": True}]})
+        self.records.append({
+            "_type": "IamUser", "_id": vid, "UserName": victim, "AttachedPolicies": [], "Groups": [],
+            "AccessKeys": [{"AccessKeyId": key, "Status": "Active"}],
+            "InlinePolicies": {"p": {"Statement": [
+                {"Effect": "Allow", "Action": "iam:AttachUserPolicy", "Resource": "*"}]}}})
+        self.records.append({
+            "_type": "IamUser", "_id": uid, "UserName": u, "AttachedPolicies": [], "Groups": [],
+            "AccessKeys": [], "InlinePolicies": {"p": {"Statement": [
+                {"Effect": "Allow", "Action": "codebuild:BatchGetProjects", "Resource": pid}]}}})
+        self._record_path("settings_cred", uid,
+                          ["CAN_READ", "CONTAINS_CREDENTIAL", "HAS_ATTACHED", "GRANTS_ADMIN"])
+
+    # New techniques go on the end, so the 5-path accounts already published stay identical.
     PLANTS = [plant_privesc_primitive, plant_passrole_launch, plant_public_bucket_cred,
-              plant_assume_chain, plant_github_oidc]
+              plant_assume_chain, plant_github_oidc, plant_settings_cred]
 
 
 def generate(seed: int = 1, n_benign: int = 160, n_paths: int = 5) -> dict:
@@ -283,6 +313,29 @@ def to_terraform(scn: dict) -> dict[str, str]:
                     f'resource "aws_s3_bucket_policy" "{rid}_pol" {{\n'
                     f'  bucket = aws_s3_bucket.{rid}.id\n  policy = {_heredoc(r["Policy"])}\n'
                     f'  depends_on = [aws_s3_bucket_public_access_block.{rid}_pab]\n}}')
+
+        elif t == "CodeBuildProject":
+            hit = (r.get("CredentialHits") or [None])[0]
+            owner = next((u for u in scn["records"] if hit and any(
+                k["AccessKeyId"] == hit["key_id"] for k in u.get("AccessKeys") or [])), None)
+            env = ""
+            if owner:
+                ok = _tfid(owner["_id"])
+                blocks.append(f'resource "aws_iam_access_key" "{rid}_key" {{\n'
+                              f'  user = aws_iam_user.{ok}.name\n}}')
+                env = "".join(f'    environment_variable {{\n      name  = "{n}"\n'
+                              f'      value = aws_iam_access_key.{rid}_key.{attr}\n    }}\n'
+                              for n, attr in (("AWS_ACCESS_KEY_ID", "id"),
+                                              ("AWS_SECRET_ACCESS_KEY", "secret")))
+            blocks.append(
+                f'resource "aws_codebuild_project" "{rid}" {{\n  name         = "{r["Name"]}"\n'
+                f'  service_role = aws_iam_role.{_tfid(r["Role"])}.arn\n'
+                f'  artifacts {{\n    type = "NO_ARTIFACTS"\n  }}\n'
+                f'  source {{\n    type      = "NO_SOURCE"\n'
+                f'    buildspec = "version: 0.2\\nphases: {{ build: {{ commands: [\'true\'] }} }}"\n  }}\n'
+                f'  environment {{\n    compute_type = "BUILD_GENERAL1_SMALL"\n'
+                f'    image        = "aws/codebuild/standard:7.0"\n    type         = "LINUX_CONTAINER"\n'
+                f'{env}  }}\n}}')
 
     # planted credentials: a real (throwaway) access key for the owner, its id written into
     # the bucket object, so a live credscan maps the key -> owner and reconstructs the path.
