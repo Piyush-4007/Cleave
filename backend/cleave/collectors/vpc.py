@@ -15,7 +15,7 @@ def collect(ctx) -> list[dict]:
                 out.append({
                     "_type": "SecurityGroup", "_id": sg["GroupId"], "Region": region,
                     "GroupId": sg["GroupId"], "GroupName": sg.get("GroupName"),
-                    "VpcId": sg.get("VpcId"),
+                    "VpcId": sg.get("VpcId"), "OwnerId": sg.get("OwnerId"),
                     "IngressRules": sg.get("IpPermissions", []),
                     "EgressRules": sg.get("IpPermissionsEgress", []),
                 })

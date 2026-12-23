@@ -301,3 +301,66 @@ def test_wildcard_trust_patch_imports_the_role():
     for f in generate_for_result(result, g):
         if f["confidence"] == "templated" and f["terraform"] and "aws_iam_role\"" in f["terraform"]:
             assert "import {" in f["terraform"]
+
+
+# ---- security-group fix: valid Terraform, and only the internet range goes -------------
+
+def _sg_fix(ingress, **sg):
+    rec = {"_type": "SecurityGroup", "_id": "sg-0a1", "GroupName": "web", "OwnerId": "1",
+           "Region": "us-east-1", "IngressRules": ingress, **sg}
+    inst = {"_type": "Ec2Instance", "_id": "i-1", "SecurityGroups": ["sg-0a1"]}
+    return generate({"rel": "CAN_REACH", "frm": "internet", "to": "i-1", "fix": "x"},
+                    graph_from_records([rec, inst]))
+
+
+def test_sg_fix_keeps_the_other_sources_of_the_same_rule():
+    """AWS returns the internet and the office on port 22 as one rule."""
+    fix = _sg_fix([{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                    "IpRanges": [{"CidrIp": "0.0.0.0/0"}, {"CidrIp": "203.0.113.7/32"}],
+                    "Ipv6Ranges": [{"CidrIpv6": "::/0"}]}])
+    kept = fix.apply["security_groups"][0]["ingress"]
+    assert [r["CidrIp"] for r in kept[0]["IpRanges"]] == ["203.0.113.7/32"]
+    assert kept[0]["Ipv6Ranges"] == []
+    assert '"203.0.113.7/32"' in fix.terraform
+    assert "0.0.0.0/0" not in fix.terraform and "::/0" not in fix.terraform
+
+
+def test_sg_fix_imports_the_group_and_cannot_recreate_it():
+    tf = _sg_fix([{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]).terraform
+    assert 'id = "sg-0a1"' in tf and "jsonencode" not in tf
+    assert "ingress = []" in tf                       # nothing left: say so explicitly
+    assert "prevent_destroy = true" in tf and "description" in tf.split("ignore_changes")[1]
+
+
+def test_sg_fix_renders_every_kind_of_source():
+    tf = _sg_fix([
+        {"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]},
+        {"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432,
+         "IpRanges": [{"CidrIp": "10.0.0.0/8", "Description": 'db "${x}"'}],
+         "PrefixListIds": [{"PrefixListId": "pl-1"}],
+         "UserIdGroupPairs": [{"GroupId": "sg-0a1", "UserId": "1"}, {"GroupId": "sg-b", "UserId": "1"},
+                              {"GroupId": "sg-c", "UserId": "2"}]}]).terraform
+    assert 'prefix_list_ids = ["pl-1"]' in tf and "self = true" in tf
+    assert 'security_groups = ["sg-b", "2/sg-c"]' in tf
+    assert 'description = "db \\"$${x}\\""' in tf      # quotes and ${ } are escaped
+    assert tf.count("  ingress {") == 2                # one block per description
+
+
+def test_bundle_defines_each_resource_once():
+    from cleave.remediation.bundle import bundle_files
+    fix = _sg_fix([{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]).to_dict()
+    files = bundle_files([fix, {**fix, "target": "i-2"}])
+    assert sum('resource "aws_security_group"' in c for c in files.values()) == 1
+    assert "already changes the same resource" in files["REMEDIATION.md"]
+
+
+def test_bundle_gives_each_region_its_own_provider():
+    from cleave.remediation.bundle import bundle_files
+    rule = [{"IpProtocol": "-1", "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]
+    a = _sg_fix(rule).to_dict()
+    b = _sg_fix(rule, Region="ap-south-1").to_dict()
+    b = {**b, "target": "i-2", "terraform": b["terraform"].replace("sg_0a1", "sg_0b2")}
+    files = bundle_files([a, b])
+    assert 'alias  = "ap_south_1"' in files["providers.tf"]
+    assert files["01-i-1.tf"].count("provider = aws.") == 0
+    assert files["02-i-2.tf"].count("provider = aws.ap_south_1") == 2   # import and resource

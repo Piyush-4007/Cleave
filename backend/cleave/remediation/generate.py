@@ -406,6 +406,77 @@ def _public_ingress(rule: dict) -> bool:
     return "0.0.0.0/0" in cidrs or "::/0" in cidrs
 
 
+def _without_public(rule: dict) -> dict | None:
+    """The rule minus its internet-open ranges, or None if nothing else is left.
+
+    AWS merges every source of one protocol/port into a single rule, so "the internet and
+    the office on port 22" is ONE rule here: dropping it whole would lock the office out."""
+    kept = {**rule,
+            "IpRanges": [r for r in rule.get("IpRanges") or [] if r.get("CidrIp") != "0.0.0.0/0"],
+            "Ipv6Ranges": [r for r in rule.get("Ipv6Ranges") or [] if r.get("CidrIpv6") != "::/0"]}
+    sources = ("IpRanges", "Ipv6Ranges", "PrefixListIds", "UserIdGroupPairs")
+    return kept if any(kept.get(k) for k in sources) else None
+
+
+def _hcl(text: str) -> str:
+    """A quoted HCL string: JSON quoting, plus Terraform's own template markers escaped."""
+    return json.dumps(str(text)).replace("${", "$${").replace("%{", "%%{")
+
+
+def _ingress_blocks(sg_uid: str, account: str | None, rules: list[dict]) -> str:
+    """The kept rules as `ingress` blocks. One block per (rule, description), which is how
+    the AWS provider reads them back, so an untouched rule shows no change in the plan."""
+    out = []
+    for rule in rules:
+        groups: dict[str, dict[str, list]] = {}
+
+        def add(desc, kind, value):
+            groups.setdefault(desc or "", {}).setdefault(kind, []).append(value)
+
+        for r in rule.get("IpRanges") or []:
+            add(r.get("Description"), "cidr_blocks", r["CidrIp"])
+        for r in rule.get("Ipv6Ranges") or []:
+            add(r.get("Description"), "ipv6_cidr_blocks", r["CidrIpv6"])
+        for r in rule.get("PrefixListIds") or []:
+            add(r.get("Description"), "prefix_list_ids", r["PrefixListId"])
+        for r in rule.get("UserIdGroupPairs") or []:
+            gid = r.get("GroupId")
+            if gid == sg_uid:
+                add(r.get("Description"), "self", True)
+            elif gid:
+                owner = r.get("UserId")
+                foreign = owner and account and owner != account
+                add(r.get("Description"), "security_groups", f"{owner}/{gid}" if foreign else gid)
+        proto = str(rule.get("IpProtocol", "-1"))
+        for desc, kinds in groups.items():
+            lines = [f"    from_port   = {rule.get('FromPort', 0)}",
+                     f"    to_port     = {rule.get('ToPort', 0)}",
+                     f"    protocol    = {_hcl(proto)}"]
+            if desc:
+                lines.append(f"    description = {_hcl(desc)}")
+            for kind, values in kinds.items():
+                lines.append("    self = true" if kind == "self"
+                             else f"    {kind} = [{', '.join(_hcl(v) for v in values)}]")
+            out.append("  ingress {\n" + "\n".join(lines) + "\n  }\n")
+    return "".join(out) or "  ingress = []   # no other inbound rule is left\n"
+
+
+def _render_sg_tf(sg_uid: str, sg: dict, kept: list[dict], ports: str) -> str:
+    label = _tf_name(sg_uid)
+    name = sg.get("GroupName") or _short(sg_uid)
+    return (f"# Cleave: remove the internet-open ingress (ports {ports}) from {name}\n"
+            + _import_block("aws_security_group", label, sg_uid)
+            + f'resource "aws_security_group" "{label}" {{\n'
+            + f"  name = {_hcl(name)}\n"
+            + _ingress_blocks(sg_uid, sg.get("OwnerId"), kept)
+            + "\n  # Only the inbound rules are being changed. A different description would make\n"
+              "  # Terraform delete and recreate the group, so everything else is left alone.\n"
+              "  lifecycle {\n"
+              "    ignore_changes  = [description, egress, tags, tags_all]\n"
+              "    prevent_destroy = true\n"
+              "  }\n}\n")
+
+
 def _sgs_of(g, resource_uid: str) -> list[str]:
     rec = _rec(g, resource_uid)
     return rec.get("SecurityGroups") or rec.get("VpcSecurityGroups") or []
@@ -424,7 +495,7 @@ def _fix_can_reach(edge: dict, g) -> Fix:
         ingress = sg.get("IngressRules") or []
         public = [r for r in ingress if _public_ingress(r)]
         if public:
-            kept = [r for r in ingress if not _public_ingress(r)]
+            kept = [k for k in map(_without_public, ingress) if k]
             ports = ", ".join(sorted({str(r.get("FromPort", "all")) for r in public}))
             offending.append((sg_uid, sg, kept, ports))
     if not offending:
@@ -435,14 +506,7 @@ def _fix_can_reach(edge: dict, g) -> Fix:
     blocks, apply_sgs, all_ports = [], [], set()
     for sg_uid, sg, kept, ports in offending:
         all_ports.add(ports)
-        label = _tf_name(sg_uid)
-        rules = "\n".join("    " + ln for ln in json.dumps(kept, indent=2).splitlines())
-        blocks.append(
-            f'# Cleave: remove the 0.0.0.0/0 ingress (ports {ports}) from {sg.get("GroupName") or sg_uid}\n'
-            f'resource "aws_security_group" "{label}" {{\n'
-            f'  name = "{sg.get("GroupName") or _short(sg_uid)}"\n'
-            f'  # ingress with the internet-open rule(s) removed:\n'
-            f'  ingress = jsonencode(\n{rules}\n  )\n}}\n')
+        blocks.append(_render_sg_tf(sg_uid, sg, kept, ports))
         apply_sgs.append({"uid": sg_uid, "ingress": kept})
     return Fix(
         rel=edge["rel"], target=resource,
@@ -453,6 +517,7 @@ def _fix_can_reach(edge: dict, g) -> Fix:
         impact="Blocks ALL inbound from the internet on those ports — add your specific "
                "source CIDR(s) back if legitimate clients connect from outside.",
         confidence="templated", terraform="\n".join(blocks),
+        region=next((sg.get("Region") for _, sg, _, _ in offending if sg.get("Region")), None),
         apply={"kind": "narrow_sg", "security_groups": apply_sgs})
 
 
