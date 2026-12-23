@@ -16,7 +16,9 @@ _NOUN = {
     "SecretsManagerSecret": "the stored secret", "GlueJob": "the data job",
     "SageMakerNotebook": "the notebook", "CodeBuildProject": "the build project",
     "EcsService": "the container service", "ApiGatewayApi": "the web API",
-    "EcsTaskDefinition": "the container settings", "SsmParameter": "the stored setting",
+    "LoadBalancer": "the load balancer", "CognitoIdentityPool": "the guest sign-in pool",
+    "EbsSnapshot": "the disk copy", "RdsSnapshot": "the database copy",
+    "MachineImage": "the server image", "EcsTaskDefinition": "the container settings", "SsmParameter": "the stored setting",
 }
 
 _ACTION = re.compile(r"'([A-Za-z0-9*]+:[A-Za-z0-9*]+)'")
@@ -51,6 +53,12 @@ def _sentence(rel: str, a: dict, b: dict, reason: str, holder: dict) -> str | No
         return f"From there they can connect to {B}."
     if rel in ("HAS_INSTANCE_PROFILE", "EXECUTES_AS", "CONTAINS_ROLE"):
         return f"{A} runs with the permissions of {B}, so controlling it means having those permissions."
+    if rel == "ROUTES_TO":
+        return f"{A} passes visitors straight on to {B}, with no login."
+    if rel == "CAN_READ" and a.get("label") == "Internet":
+        return f"They can copy or read everything in {B}."
+    if rel == "CAN_ASSUME" and a.get("label") == "CognitoIdentityPool":
+        return f"{A} hands the permissions of {B} to anyone who asks."
     if rel == "CAN_READ":
         return f"{A} can read what is inside {B}."
     if rel == "CAN_WRITE":

@@ -3,8 +3,8 @@
 A route with authorizationType NONE is invokable by anyone on the internet: an external
 entry point, like an unauthenticated Lambda URL. Regional. Reads only.
 
-Tracing what each route's integration then invokes (which Lambda, as which role) is a
-deeper analysis not done here — this collector reports the entry point itself.
+Each open route also records the Lambda it invokes. An API with no deployed stage, or one
+that is private to a VPC, cannot be called from the internet, so it has no public routes.
 """
 from __future__ import annotations
 import re
@@ -39,6 +39,14 @@ def _v2_integration_lambdas(v2, api_id) -> dict:
     return out
 
 
+def _deployed(read) -> bool:
+    """Does the API have a stage? If the stages cannot be read, assume it does."""
+    try:
+        return bool(read())
+    except Exception:  # noqa: BLE001
+        return True
+
+
 @collector("apigateway")
 def collect(ctx) -> list[dict]:
     def in_region(region: str) -> list[dict]:
@@ -50,6 +58,9 @@ def collect(ctx) -> list[dict]:
                 api_id = api["id"]
                 public: list[str] = []
                 targets: list[dict] = []
+                private = "PRIVATE" in ((api.get("endpointConfiguration") or {}).get("types") or [])
+                callable_ = not private and _deployed(
+                    lambda: rest.get_stages(restApiId=api_id).get("item"))
                 try:
                     for res in paginate(rest, "get_resources", "items", restApiId=api_id):
                         path = res.get("path", "")
@@ -73,7 +84,8 @@ def collect(ctx) -> list[dict]:
                 out.append({
                     "_type": "ApiGatewayApi", "_id": f"arn:aws:apigateway:{region}::/restapis/{api_id}",
                     "Region": region, "Name": api.get("name"), "ApiId": api_id,
-                    "Protocol": "REST", "PublicRoutes": sorted(public), "PublicRouteTargets": targets,
+                    "Protocol": "REST", "PublicRoutes": sorted(public) if callable_ else [],
+                    "PublicRouteTargets": targets if callable_ else [],
                 })
         except Exception:  # noqa: BLE001
             pass
@@ -83,6 +95,7 @@ def collect(ctx) -> list[dict]:
             for api in paginate(v2, "get_apis", "Items"):
                 api_id = api["ApiId"]
                 public, targets = [], []
+                callable_ = _deployed(lambda: v2.get_stages(ApiId=api_id).get("Items"))
                 try:
                     integ_lambda = _v2_integration_lambdas(v2, api_id)
                     for r in paginate(v2, "get_routes", "Items", ApiId=api_id):
@@ -97,8 +110,9 @@ def collect(ctx) -> list[dict]:
                 out.append({
                     "_type": "ApiGatewayApi", "_id": api.get("ApiEndpoint") or f"{region}/{api_id}",
                     "Region": region, "Name": api.get("Name"), "ApiId": api_id,
-                    "Protocol": api.get("ProtocolType", "HTTP"), "PublicRoutes": sorted(public),
-                    "PublicRouteTargets": targets,
+                    "Protocol": api.get("ProtocolType", "HTTP"),
+                    "PublicRoutes": sorted(public) if callable_ else [],
+                    "PublicRouteTargets": targets if callable_ else [],
                 })
         except Exception:  # noqa: BLE001
             pass

@@ -27,7 +27,8 @@ SERVICE_LINKED = "/aws-service-role/"
 
 # ---- sinks ---------------------------------------------------------------------------
 
-DATA_STORE_LABELS = ("S3Bucket", "RdsInstance", "DynamoDbTable")
+DATA_STORE_LABELS = ("S3Bucket", "RdsInstance", "DynamoDbTable",
+                     "EbsSnapshot", "RdsSnapshot", "MachineImage")
 
 
 def find_sinks(g: nx.DiGraph) -> list[Sink]:
@@ -123,9 +124,42 @@ def bucket_public_reason(rec: dict) -> str | None:
     return None
 
 
+def _anyone_may(policy, action: str) -> bool:
+    """Does a resource policy allow `action` to Principal '*' with nothing narrowing it to an
+    account or source? (The FunctionUrlAuthType key only says which door it applies to.)"""
+    for st in _as_list((policy or {}).get("Statement")):
+        pr = st.get("Principal")
+        if st.get("Effect") != "Allow" or not (
+                pr == "*" or isinstance(pr, dict) and "*" in _as_list(pr.get("AWS"))):
+            continue
+        keys = {k.lower() for block in (st.get("Condition") or {}).values() for k in block or {}}
+        if keys - {"lambda:functionurlauthtype", "lambda:invokedviafunctionurl"}:
+            continue
+        if any(str(a).lower() in (action.lower(), "lambda:*", "*") for a in _as_list(st.get("Action"))):
+            return True
+    return False
+
+
+def function_public_reason(rec: dict) -> str | None:
+    """Why anyone can invoke this function directly, or None."""
+    policy = rec.get("ResourcePolicy")
+    if str(rec.get("FunctionUrlAuthType") or "").upper() == "NONE":
+        # AuthType NONE is not enough: without a policy that allows it, AWS answers 403. Since
+        # October 2025 that policy must allow BOTH actions (checked live, 23 Dec 2026). A URL
+        # older than that with only the first may still answer, so it is kept.
+        older = str(rec.get("FunctionUrlCreated") or "9") < "2025-10"
+        if policy is None or (_anyone_may(policy, "lambda:InvokeFunctionUrl")
+                              and (older or _anyone_may(policy, "lambda:InvokeFunction"))):
+            return "Lambda function URL with AuthType=NONE — anyone can invoke it"
+    for st in _as_list((policy or {}).get("Statement")):
+        if not st.get("Condition") and _anyone_may({"Statement": st}, "lambda:InvokeFunction"):
+            return "function policy lets any AWS account invoke it"
+    return None
+
+
 def _internet_is_live(g: nx.DiGraph) -> bool:
     return "internet" in g and any(
-        c["rel"] == "CAN_REACH"
+        c["rel"] in ("CAN_REACH", "CAN_READ")
         for _, _t, d in g.out_edges("internet", data=True) for c in d["candidates"])
 
 
@@ -282,10 +316,16 @@ def find_sources(g: nx.DiGraph) -> list[Source]:
                 sources.append(Source(uid, EXTERNAL, f"public S3 bucket — {why}",
                                       f"{uid}#Policy/Acl/PublicAccessBlock"))
 
-        elif label == "LambdaFunction" and str(rec.get("FunctionUrlAuthType") or "").upper() == "NONE":
+        elif label == "LambdaFunction" and function_public_reason(rec):
+            sources.append(Source(uid, EXTERNAL, function_public_reason(rec),
+                                  f"{uid}#FunctionUrlAuthType+ResourcePolicy"))
+
+        elif label == "CognitoIdentityPool" and any(
+                c["rel"] == "CAN_ASSUME" for _, _t, d in g.out_edges(uid, data=True)
+                for c in d["candidates"]):
             sources.append(Source(uid, EXTERNAL,
-                                  "Lambda function URL with AuthType=NONE — anyone can invoke it",
-                                  f"{uid}#FunctionUrlAuthType"))
+                                  "Cognito identity pool with guest access — anyone can ask it for "
+                                  "AWS credentials", f"{uid}#GuestAccess"))
 
         elif label == "ApiGatewayApi" and (rec.get("PublicRoutes")):
             sources.append(Source(uid, EXTERNAL,

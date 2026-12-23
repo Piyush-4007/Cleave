@@ -546,6 +546,38 @@ def rds_deletion(ctx):
                       region=r.get("Region"))
 
 
+# ---- shared with everyone -------------------------------------------------------------------
+
+def _public_copy(ctx, label):
+    for uid, r in ctx.of(label):
+        if r.get("Public"):
+            yield Hit(uid, "shared with all AWS accounts", nodes=[uid], name=r.get("Name"),
+                      region=r.get("Region"))
+
+
+@check("EC2.SNAPSHOT_PUBLIC")
+def ebs_snapshot_public(ctx):
+    yield from _public_copy(ctx, "EbsSnapshot")
+
+
+@check("EC2.IMAGE_PUBLIC")
+def image_public(ctx):
+    yield from _public_copy(ctx, "MachineImage")
+
+
+@check("RDS.SNAPSHOT_PUBLIC")
+def rds_snapshot_public(ctx):
+    yield from _public_copy(ctx, "RdsSnapshot")
+
+
+@check("COGNITO.GUEST_ACCESS")
+def cognito_guests(ctx):
+    for uid, r in ctx.of("CognitoIdentityPool"):
+        if r.get("GuestAccess") and r.get("GuestRole"):
+            yield Hit(uid, f"guests receive the role {r['GuestRole'].split('/')[-1]}", nodes=[uid],
+                      name=r.get("Name"), region=r.get("Region"))
+
+
 # ---- Secrets Manager / KMS -----------------------------------------------------------------
 
 @check("SECRETS.PUBLIC_POLICY")

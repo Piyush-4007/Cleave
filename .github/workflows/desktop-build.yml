@@ -1,12 +1,10 @@
 # Multi-platform desktop build (Tauri app + PyInstaller engine sidecar).
 #
 # PyInstaller cannot cross-compile, so each OS builds its own engine; this matrix produces
-# the Windows .exe/NSIS, macOS .dmg/.app, and Linux .deb/.AppImage. UNSIGNED for now —
+# the Windows installer, macOS .dmg and Linux .deb. UNSIGNED for now —
 # code signing needs paid certificates (deferred); the artifacts carry the OS "unknown
 # developer" warning. Triggered manually or on a version tag.
 #
-# NOTE: authored 2 Oct; not yet run in CI (no macOS/Linux runner available locally to
-# validate). Expect first-run tweaks to the PyInstaller + Tauri steps per platform.
 name: desktop-build
 on:
   workflow_dispatch:
@@ -20,10 +18,13 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            bundles: nsis
             py_exe: .venv/Scripts/python.exe
           - os: macos-latest
+            bundles: dmg
             py_exe: .venv/bin/python
           - os: ubuntu-latest
+            bundles: deb
             py_exe: .venv/bin/python
     runs-on: ${{ matrix.os }}
     defaults:
@@ -51,9 +52,13 @@ jobs:
           ${{ matrix.py_exe }} build_backend.py
 
       - name: Build the app
+        shell: bash
+        # No updater artifacts here: they need the signing key, which stays off CI. Releases
+        # are signed and published by hand.
         run: |
-          npm install
-          npx tauri build
+          npm ci --prefix ../frontend
+          npm ci
+          npx tauri build --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - uses: actions/upload-artifact@v4
         with:

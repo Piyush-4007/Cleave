@@ -17,7 +17,7 @@ export function Hero() {
           className="group inline-flex items-center gap-2 rounded-full border border-ink/15 bg-paper-2/60 py-1 pl-1 pr-3 text-sm text-mute transition-colors hover:border-ink/40"
         >
           <span className="rounded-full bg-ink px-2.5 py-0.5 font-mono text-[11px] font-medium text-lime">v0.7</span>
-          Now reads 20 AWS services and runs 46 checks
+          Now reads 22 AWS services and runs 51 checks
           <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden />
         </motion.a>
 

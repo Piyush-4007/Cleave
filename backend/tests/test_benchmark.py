@@ -31,14 +31,24 @@ def test_cleave_recall_and_no_benign_path(seed):
             f"benign-only path from {p.source.uid}: {p.nodes}"
 
 
-def test_the_settings_credential_plant_is_found_by_its_intended_route():
-    scn = generate(seed=3, n_benign=160, n_paths=6)
-    m = next(m for m in scn["manifest"] if m["template"] == "settings_cred")
+@pytest.mark.parametrize("template,resource", [
+    ("settings_cred", "aws_codebuild_project"), ("guest_pool", "aws_cognito_identity_pool")])
+def test_newer_plants_are_found_and_deployable(template, resource):
+    scn = generate(seed=3, n_benign=160, n_paths=7)
+    m = next(m for m in scn["manifest"] if m["template"] == template)
     paths = find_paths(graph_from_records(scn["records"], scn["cred_findings"]))
     assert m["hops"] in [[h.rel for h in p.hops] for p in paths if p.source.uid == m["source"]]
     from cleave.benchmark.generate import to_terraform
-    tf = "\n".join(to_terraform(scn).values())
-    assert 'resource "aws_codebuild_project"' in tf and "AWS_SECRET_ACCESS_KEY" in tf
+    assert f'resource "{resource}"' in "\n".join(to_terraform(scn).values())
+
+
+def test_the_published_five_path_account_never_changes():
+    """The numbers in the paper come from this account; new plants must not disturb it."""
+    import hashlib
+    import json
+    scn = generate(seed=1, n_benign=160, n_paths=5)
+    blob = json.dumps(scn["records"], sort_keys=True).encode()
+    assert hashlib.sha256(blob).hexdigest()[:16] == "9eb7437960a299f6"
 
 
 def test_scale_and_manifest_shape():

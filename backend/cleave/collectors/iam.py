@@ -6,9 +6,12 @@ Reads and normalises only; it never marks anything insecure.
 from __future__ import annotations
 import csv
 import io
+import logging
 import time
 from .base import collector, paginate
 from ._util import as_doc
+
+log = logging.getLogger("cleave.collect")
 
 
 def parse_credential_report(content) -> list[dict]:
@@ -76,14 +79,78 @@ def _boundary(getter, **kw) -> str | None:
     return (entity.get("PermissionsBoundary") or {}).get("PermissionsBoundaryArn")
 
 
-@collector("iam")
-def collect(ctx) -> list[dict]:
-    iam = ctx.client("iam")
-    out: list[dict] = []
+def _access_keys(iam, name: str) -> list[dict]:
+    keys = []
+    for k in paginate(iam, "list_access_keys", "AccessKeyMetadata", UserName=name):
+        kid = k["AccessKeyId"]
+        last = iam.get_access_key_last_used(AccessKeyId=kid).get("AccessKeyLastUsed", {})
+        keys.append({
+            "AccessKeyId": kid, "Status": k.get("Status"),
+            "CreateDate": k.get("CreateDate"),
+            "LastUsedDate": last.get("LastUsedDate"),
+            "LastUsedService": last.get("ServiceName"),
+            "LastUsedRegion": last.get("Region"),
+        })
+    return keys
 
-    # Listing is one paginated call per kind; the per-principal detail calls (policies,
-    # groups, keys) are where the time goes, so those fan out across ctx.map. Order is
-    # preserved, so the output matches a serial scan record for record.
+
+def _bulk(ctx, iam) -> list[dict]:
+    """Users, roles, groups and customer policies from iam:GetAccountAuthorizationDetails,
+    which returns every policy document along with its holder. One page covers hundreds of
+    principals; asking about each one separately took 66 s on a 900-identity account. Only
+    access keys still need a call per user. Same records as _one_by_one, field for field."""
+    found: dict[str, list[dict]] = {k: [] for k in
+                                    ("UserDetailList", "RoleDetailList", "GroupDetailList", "Policies")}
+    pages = iam.get_paginator("get_account_authorization_details").paginate(
+        Filter=["User", "Role", "Group", "LocalManagedPolicy"], PaginationConfig={"PageSize": 1000})
+    for page in pages:
+        for kind in found:
+            found[kind] += page.get(kind, [])
+
+    def inline(items):
+        return {p["PolicyName"]: as_doc(p["PolicyDocument"]) for p in items or []}
+
+    def attached(x):
+        return [p["PolicyArn"] for p in x.get("AttachedManagedPolicies", [])]
+
+    def boundary(x):
+        return (x.get("PermissionsBoundary") or {}).get("PermissionsBoundaryArn")
+
+    def user(u: dict) -> dict:
+        return {
+            "_type": "IamUser", "_id": u["Arn"], "UserName": u["UserName"], "Arn": u["Arn"],
+            "UserId": u["UserId"], "CreateDate": u.get("CreateDate"),
+            "AttachedPolicies": attached(u), "InlinePolicies": inline(u.get("UserPolicyList")),
+            "Groups": u.get("GroupList", []), "AccessKeys": _access_keys(iam, u["UserName"]),
+            "PermissionsBoundary": boundary(u),
+        }
+
+    out = ctx.map(user, found["UserDetailList"])
+    out += [{
+        "_type": "IamRole", "_id": r["Arn"], "RoleName": r["RoleName"], "Arn": r["Arn"],
+        "RoleId": r["RoleId"], "CreateDate": r.get("CreateDate"),
+        "TrustPolicy": as_doc(r.get("AssumeRolePolicyDocument")),
+        "AttachedPolicies": attached(r), "InlinePolicies": inline(r.get("RolePolicyList")),
+        "PermissionsBoundary": boundary(r),
+    } for r in found["RoleDetailList"]]
+    out += [{
+        "_type": "IamGroup", "_id": g["Arn"], "GroupName": g["GroupName"], "Arn": g["Arn"],
+        "AttachedPolicies": attached(g), "InlinePolicies": inline(g.get("GroupPolicyList")),
+    } for g in found["GroupDetailList"]]
+    out += [{
+        "_type": "IamPolicy", "_id": p["Arn"], "PolicyName": p["PolicyName"],
+        "Arn": p["Arn"], "DefaultVersionId": p.get("DefaultVersionId"),
+        "AttachmentCount": p.get("AttachmentCount"),
+        "Document": next((as_doc(v.get("Document")) for v in p.get("PolicyVersionList", [])
+                          if v.get("IsDefaultVersion")), None),
+    } for p in found["Policies"]]
+    return out
+
+
+def _one_by_one(ctx, iam) -> list[dict]:
+    """The same records from the separate List/Get calls, for a role that was not granted
+    the bulk read. The per-principal detail calls fan out across ctx.map, in order."""
+    out: list[dict] = []
 
     # --- Users ---
     def user(u: dict) -> dict:
@@ -95,22 +162,11 @@ def collect(ctx) -> list[dict]:
             inline[pn] = as_doc(iam.get_user_policy(UserName=name, PolicyName=pn)["PolicyDocument"])
         groups = [g["GroupName"] for g in paginate(
             iam, "list_groups_for_user", "Groups", UserName=name)]
-        keys = []
-        for k in paginate(iam, "list_access_keys", "AccessKeyMetadata", UserName=name):
-            kid = k["AccessKeyId"]
-            last = iam.get_access_key_last_used(AccessKeyId=kid).get("AccessKeyLastUsed", {})
-            keys.append({
-                "AccessKeyId": kid, "Status": k.get("Status"),
-                "CreateDate": k.get("CreateDate"),
-                "LastUsedDate": last.get("LastUsedDate"),
-                "LastUsedService": last.get("ServiceName"),
-                "LastUsedRegion": last.get("Region"),
-            })
         return {
             "_type": "IamUser", "_id": u["Arn"], "UserName": name, "Arn": u["Arn"],
             "UserId": u["UserId"], "CreateDate": u.get("CreateDate"),
             "AttachedPolicies": attached, "InlinePolicies": inline,
-            "Groups": groups, "AccessKeys": keys,
+            "Groups": groups, "AccessKeys": _access_keys(iam, name),
             "PermissionsBoundary": _boundary(iam.get_user, UserName=name),
         }
     out += ctx.map(user, paginate(iam, "list_users", "Users"))
@@ -161,6 +217,17 @@ def collect(ctx) -> list[dict]:
             "AttachmentCount": p.get("AttachmentCount"), "Document": doc,
         }
     out += ctx.map(local_policy, paginate(iam, "list_policies", "Policies", Scope="Local"))
+    return out
+
+
+@collector("iam")
+def collect(ctx) -> list[dict]:
+    iam = ctx.client("iam")
+    try:
+        out = _bulk(ctx, iam)
+    except Exception as e:  # noqa: BLE001 - not granted: read the same facts the long way
+        log.info("iam: bulk read unavailable (%s), reading one by one", type(e).__name__)
+        out = _one_by_one(ctx, iam)
 
     # --- Attached AWS-managed policies (documents, not just names) ---
     # Most principals on a real account carry AWS-managed policies (IAMFullAccess,

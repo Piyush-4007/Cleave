@@ -16,6 +16,7 @@ from ..iam.guardrails import ORG_ID, boundary_below_full_admin, guardrails, scp_
 from ..iam.catalogue import (ADMIN_EQUIVALENT_ACTIONS, POLICY_VERSION_ACTIONS,
                              LAUNCH_SERVICES, TAKEOVER_ACTIONS)
 from ..reachability.engine import compute_reach
+from ..reachability.entry import compute_entry_edges
 from ..credscan import access_key_owners, credential_edges, inactive_keys, record_findings
 
 
@@ -335,7 +336,7 @@ def assume_role_edges(records, principals, roles, eff_docs, guard_of) -> list[di
                         if tb is None:
                             continue
                         docs = eff_docs(pr)
-                        if not docs:
+                        if not docs or not _could_allow(docs, "sts:AssumeRole"):
                             continue
                         res = is_allowed(docs, "sts:AssumeRole", rid, principal=pr["_id"],
                                          **guard_of(pr, docs))
@@ -456,6 +457,10 @@ def compute_evaluated_edges(records: list[dict], cred_findings: list[dict] = ())
         docs = eff_docs(pr)
         if not docs:
             continue
+        # Most principals cannot pass any role, and asking once per role made this the
+        # slowest step on a large account (it grew with principals x roles).
+        if not _could_allow(docs, "iam:PassRole"):
+            continue
         # Evaluate every launch action once for this principal (cached across roles).
         launch_actions = {a for routes in LAUNCH_SERVICES.values()
                           for route in routes for a in route}
@@ -519,6 +524,8 @@ def compute_evaluated_edges(records: list[dict], cred_findings: list[dict] = ())
 
     # ---- CAN_REACH (Internet -> resource) ----
     edges += compute_reach(records)
+    # ---- load balancers, guest identities, public copies (v2 phase A4) ----
+    edges += compute_entry_edges(records)
 
     # ---- CONTAINS_CREDENTIAL (whatever holds a key -> the key's owner) ----
     found = [*cred_findings, *record_findings(records, access_key_owners(records))]

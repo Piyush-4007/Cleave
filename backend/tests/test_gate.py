@@ -302,3 +302,41 @@ def test_gate_createpolicyversion_needs_a_managed_policy_to_version():
             {"Effect": "Allow", "Action": "iam:CreatePolicyVersion", "Resource": "*"}]})}))
     assert gate(with_cm, cpv, ACCT)["blocked"]              # a policy to version -> new path
     assert not gate(without_cm, cpv, ACCT)["blocked"]       # nothing to version -> no path
+
+
+# ---- an account with more routes than the search lists (v2 phase A1) --------------------
+
+def _busy(n_roles):
+    """One user who can already assume n admin roles, and so fills the per-pair limit."""
+    B = "arn:aws:iam::111122223333:"
+    admin = {"Statement": [{"Effect": "Allow", "Action": "*", "Resource": "*"}]}
+    u = {"_type": "IamUser", "_id": f"{B}user/ops", "UserName": "ops", "AttachedPolicies": [],
+         "Groups": [], "AccessKeys": [], "InlinePolicies": {}}
+    return [u] + [{"_type": "IamRole", "_id": f"{B}role/r{i}", "RoleName": f"r{i}",
+                   "AttachedPolicies": [], "InlinePolicies": {"p": admin},
+                   "TrustPolicy": {"Statement": [{"Effect": "Allow", "Action": "sts:AssumeRole",
+                                                  "Principal": {"AWS": u["_id"]}}]}}
+                  for i in range(n_roles)]
+
+
+def _diff(before, after):
+    from cleave.gate.diff import _graphs, _new_paths
+    from cleave.paths.search import find_paths
+    b, a = _graphs(before, ()), _graphs(after, ())
+    return _new_paths(b, a, find_paths(a[0], a[1], a[2], sub=a[3]))
+
+
+def test_a_new_route_is_not_hidden_by_the_per_pair_limit():
+    records = _busy(9)
+    new = _diff(records[:-1], records)                       # one more admin role
+    assert {p.nodes[1].split("/")[-1] for p in new if p.source.uid.endswith("user/ops")} == {"r8"}
+
+
+def test_removing_a_route_does_not_make_an_old_one_look_new():
+    records = _busy(9)
+    assert _diff(records, [records[0]] + records[2:]) == []   # r0 goes; r1..r8 were always there
+
+
+def test_no_change_is_no_finding_on_a_busy_account():
+    records = _busy(9)
+    assert _diff(records, records) == []

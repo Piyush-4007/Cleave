@@ -81,12 +81,36 @@ def minimum_cut(paths: list[AttackPath]) -> dict:
                 h = edge_info.get((u, v))
                 if h:
                     cut_edges.append(_describe(h))
+    cut_edges.sort(key=lambda e: (e["frm"], e["to"], e["rel"]))   # same input, same order
     return {
         "edges": cut_edges,
         "total_cost": sum(e["cost"] for e in cut_edges),
         "paths_cut": len(paths),          # a full cut breaks all of them
         "paths_total": len(paths),
     }
+
+
+def complete_cut(paths: list[AttackPath], sub: nx.DiGraph, search, rounds: int = 25) -> dict:
+    """A minimum cut that holds for every route within the hop limit, not only the listed ones.
+
+    The search keeps a few routes per (source, sink) pair, so a cut computed from them alone
+    can miss a route that was never listed. So: make the cut, search again without those
+    edges, and if anything is still reachable, add those routes and cut again.
+    `search(graph)` runs the path search on a graph. The result says whether nothing is left
+    (`complete`) and how many extra routes the check turned up."""
+    known = list(paths)
+    cut = minimum_cut(known)
+    left: list[AttackPath] = []
+    for _ in range(rounds):
+        rest = sub.copy()
+        rest.remove_edges_from([(e["frm"], e["to"]) for e in cut["edges"]])
+        left = search(rest) if known else []
+        if not left:
+            break
+        known += left
+        cut = minimum_cut(known)
+    return {**cut, "paths_cut": len(paths), "paths_total": len(paths),
+            "complete": not left, "unlisted_routes": len(known) - len(paths)}
 
 
 def best_single_fix(paths: list[AttackPath]) -> list[dict]:

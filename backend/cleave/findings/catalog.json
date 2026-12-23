@@ -112,6 +112,34 @@
     "cis": null,
     "remediation": "Deactivate the key, remove it from the settings, and give the workload a role instead of a saved key."
   },
+  "EC2.SNAPSHOT_PUBLIC": {
+    "title": "EBS snapshot is shared publicly",
+    "severity": "critical",
+    "service": "EC2",
+    "cis": null,
+    "remediation": "Remove the 'all' group from the snapshot's permissions, and turn on Block Public Access for EBS snapshots."
+  },
+  "EC2.IMAGE_PUBLIC": {
+    "title": "Machine image is shared publicly",
+    "severity": "high",
+    "service": "EC2",
+    "cis": null,
+    "remediation": "Remove the 'all' group from the image's launch permissions, and turn on Block Public Access for AMIs."
+  },
+  "RDS.SNAPSHOT_PUBLIC": {
+    "title": "Database snapshot is shared publicly",
+    "severity": "critical",
+    "service": "RDS",
+    "cis": null,
+    "remediation": "Remove 'all' from the snapshot's restore attribute, and replace any credentials stored in the database."
+  },
+  "COGNITO.GUEST_ACCESS": {
+    "title": "Cognito identity pool gives credentials to guests",
+    "severity": "medium",
+    "service": "Cognito",
+    "cis": null,
+    "remediation": "Turn off guest access unless the app needs it, and keep the guest role to the minimum."
+  },
   "S3.PUBLIC_BUCKET": {
     "title": "S3 bucket is publicly accessible",
     "severity": "critical",

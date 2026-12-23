@@ -15,7 +15,7 @@ from __future__ import annotations
 import networkx as nx
 from .access import ACCESS_MODEL, access_edges, expansion_targets, step_leads_on
 from .endpoints import PRINCIPAL_LABELS, find_sinks, find_sources, holds_full_admin
-from .model import AttackPath, Hop, Sink, Source
+from .model import EXTERNAL, AttackPath, Hop, Sink, Source
 
 MAX_HOPS = 6
 K_PER_PAIR = 5
@@ -155,15 +155,31 @@ def _walkable(g: nx.DiGraph, nodes: list[str]) -> bool:
     return all(_usable(g, nodes, i, None) for i in range(len(nodes) - 1))
 
 
+# Being able to reach or call something is not control of it. A step that needs control, taken
+# straight after one that only got a visitor to the door, holds only if there is a flaw inside.
+ARRIVES = ("CAN_REACH", "ROUTES_TO")
+NEEDS_CONTROL = ("EXECUTES_AS", "HAS_INSTANCE_PROFILE", "CONTAINS_CREDENTIAL")
+
+
+def _only_a_visitor(g, node: str, source: Source, came_by: str | None) -> bool:
+    if came_by is None:      # the route starts here: a function anyone can invoke
+        return source.kind == EXTERNAL and g.nodes[node].get("label") == "LambdaFunction"
+    return came_by in ARRIVES
+
+
 def _materialise(g: nx.DiGraph, nodes: list[str], source: Source, sink: Sink) -> AttackPath:
     hops = []
     for i, (a, b) in enumerate(zip(nodes, nodes[1:])):
         candidates = g[a][b]["candidates"]
         c = _best_candidate(_usable(g, nodes, i, hops[-1].rel if hops else None) or candidates)
+        reason, confidence = c.get("reason", ""), c.get("confidence", "Possible")
+        if c["rel"] in NEEDS_CONTROL and _only_a_visitor(g, a, source, hops[-1].rel if hops else None):
+            confidence = "Possible"
+            reason += " (a visitor gets this only through a flaw in what runs there)"
         hops.append(Hop(
             frm=a, to=b, rel=c["rel"],
-            reason=c.get("reason", ""), evidence=c.get("evidence", ""),
-            confidence=c.get("confidence", "Possible"),
+            reason=reason, evidence=c.get("evidence", ""),
+            confidence=confidence,
             discovered_by=c.get("discovered_by", ""),
             alternatives=tuple(x["rel"] for x in candidates if x is not c),
         ))
@@ -217,17 +233,47 @@ def _stops_at_first_admin(sub: nx.DiGraph, nodes, already_admin) -> bool:
                for n in rest[:-1])
 
 
+def exists_in(sub: nx.DiGraph, nodes: list[str]) -> bool:
+    """Is this exact route walkable in `sub`? Used to tell a route that is new from one that
+    was always there but fell outside the per-pair limit."""
+    return (all(sub.has_edge(a, b) for a, b in zip(nodes, nodes[1:]))
+            and _walkable(sub, nodes))
+
+
+def route_through(g: nx.DiGraph, sub: nx.DiGraph, sources, sinks, edge: tuple[str, str],
+                  max_hops: int = MAX_HOPS) -> AttackPath | None:
+    """A shortest route from any source to any sink that uses `edge`, or None. Finds routes
+    the per-pair limit would hide, because it starts from the edge rather than the source."""
+    u, v = edge
+    to_u = nx.single_source_shortest_path(sub.reverse(copy=False), u, cutoff=max_hops - 1)
+    from_v = nx.single_source_shortest_path(sub, v, cutoff=max_hops - 1)
+    pairs = [(len(to_u[s.uid]) + len(from_v[t.uid]), s.uid, t.uid, s, t)
+             for s in sources if s.uid in to_u for t in sinks if t.uid in from_v]
+    for hops_plus_one, _, _, s, t in sorted(pairs, key=lambda p: p[:3]):
+        nodes = to_u[s.uid][::-1] + from_v[t.uid]
+        if hops_plus_one - 1 > max_hops or len(set(nodes)) != len(nodes):
+            continue
+        admins = {n for n in nodes[1:-1] if g.nodes[n].get("label") in PRINCIPAL_LABELS
+                  and holds_full_admin(g, n)}
+        if (admins and not _stops_at_first_admin(sub, nodes, admins)) or not _walkable(sub, nodes):
+            continue
+        return _materialise(sub, nodes, s, t)
+    return None
+
+
 def find_paths(g: nx.DiGraph, sources=None, sinks=None,
                max_hops: int = MAX_HOPS, k: int = K_PER_PAIR,
-               expand: bool = True) -> list[AttackPath]:
+               expand: bool = True, sub: nx.DiGraph | None = None) -> list[AttackPath]:
     """All routes (up to k per source-sink pair, up to max_hops long) from a source to a
     sink. Sorted shortest-first; ranking and deduplication are Phase 5.
 
     `expand=False` skips CAN_READ/CAN_WRITE expansion — useful to isolate which edges a
-    result came from."""
+    result came from. `sub` is a graph search_graph() already built, to search again (for
+    example with some edges removed) without evaluating access a second time."""
     sources = find_sources(g) if sources is None else sources
     sinks = find_sinks(g) if sinks is None else sinks
-    sub = search_graph(g, sources, sinks, expand=expand)
+    if sub is None:
+        sub = search_graph(g, sources, sinks, expand=expand)
     # An attacker holding a full-admin identity has already won: a route that passes
     # through one and keeps going is the shorter finding counted again (seen in the 30 Sep
     # CloudGoat demo). Such routes are skipped, and do not use up the k per pair.

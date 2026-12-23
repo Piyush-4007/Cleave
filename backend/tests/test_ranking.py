@@ -153,3 +153,22 @@ def test_every_cuttable_edge_type_has_a_fix_string():
 def test_empty_paths_cut_is_safe():
     assert minimum_cut([])["edges"] == []
     assert best_single_fix([]) == []
+
+
+# ---- the cut must hold for routes the search did not list (v2 phase A1) -----------------
+
+def test_the_cut_blocks_routes_beyond_the_per_pair_limit():
+    from cleave.paths.analysis import analyze
+    from cleave.paths.graphview import graph_from_records
+    from cleave.paths.search import find_paths, search_graph
+    from cleave.paths.endpoints import find_sinks, find_sources
+    from tests.test_gate import _busy
+    g = graph_from_records(_busy(9))
+    r = analyze(g)
+    cut = r["minimum_cut"]
+    assert cut["complete"] and cut["unlisted_routes"] > 0     # nine routes, five listed
+    assert r["summary"]["pairs_at_limit"] == 1
+    src, sinks = find_sources(g), find_sinks(g)
+    sub = search_graph(g, src, sinks)
+    sub.remove_edges_from([(e["frm"], e["to"]) for e in cut["edges"]])
+    assert find_paths(g, src, sinks, sub=sub) == []

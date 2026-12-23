@@ -334,6 +334,13 @@ def _specific_assume_grant(doc: dict, role_uid: str) -> bool:
 
 def _fix_can_assume(edge: dict, g) -> Fix:
     role_uid, assumer = edge["to"], edge["frm"]
+    if g.nodes.get(assumer, {}).get("label") == "CognitoIdentityPool":
+        pool = _rec(g, assumer).get("Name") or _short(assumer)
+        return _guidance(
+            edge, f"The identity pool {pool} gives {_short(role_uid)} to visitors who have not signed "
+            "in. Turn off guest access on the pool, or cut that role down to what a stranger may do.",
+            "Parts of the app that work before sign-in may stop working.",
+            title=f"Turn off guest access on {pool}")
     trust = _rec(g, role_uid).get("TrustPolicy") or {}
     # 1) trust allows Principal "*" (anyone): remove that statement outright.
     new_trust, dropped = _trust_without_wildcard(trust)
@@ -563,7 +570,31 @@ _TEMPLATES = {
     "CAN_ASSUME": _fix_can_assume,
     "CAN_LAUNCH_AS": _fix_can_launch_as,
     "CAN_REACH": _fix_can_reach,
+    "CAN_READ": lambda edge, g: _fix_read(edge, g),
 }
+
+
+def _fix_read(edge: dict, g) -> Fix:
+    """CAN_READ. From the internet it is the data itself being public; from a principal it is
+    a permission whose right scope only the owner knows."""
+    target, label = edge["to"], g.nodes[edge["to"]].get("label") if edge["to"] in g else None
+    if edge["frm"] == "internet" and label == "S3Bucket":
+        return _fix_public_bucket(target, g)
+    if edge["frm"] == "internet":
+        rec = _rec(g, target)
+        how = {"EbsSnapshot": "aws ec2 modify-snapshot-attribute --snapshot-id {id} --attribute "
+                              "createVolumePermission --operation-type remove --group-names all",
+               "MachineImage": "aws ec2 modify-image-attribute --image-id {id} "
+                               "--launch-permission \"Remove=[{{Group=all}}]\"",
+               "RdsSnapshot": "aws rds modify-db-snapshot-attribute --db-snapshot-identifier {name} "
+                              "--attribute-name restore --values-to-remove all"}.get(label, "")
+        return _guidance(edge, f"{rec.get('Name') or _short(target)} is shared with every AWS account. "
+                         f"Make it private: {how.format(id=target, name=rec.get('Name'))}. Copies people "
+                         "already made stay with them, so replace any secrets that were inside.",
+                         "Accounts that rely on the public copy lose access to it.",
+                         title=f"Stop sharing {rec.get('Name') or _short(target)} publicly")
+    return _guidance(edge, edge.get("fix", "scope this read permission"),
+                     "Narrowing it can break whatever legitimately reads this.")
 
 
 def _fix_public_bucket(bucket_uid: str, g) -> Fix:

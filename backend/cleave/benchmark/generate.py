@@ -217,9 +217,29 @@ class _Gen:
         self._record_path("settings_cred", uid,
                           ["CAN_READ", "CONTAINS_CREDENTIAL", "HAS_ATTACHED", "GRANTS_ADMIN"])
 
+    def plant_guest_pool(self):
+        """An identity pool that hands an over-powered role to visitors who never signed in."""
+        name, role = self._id("app-pool"), self._id("guest-role")
+        pool_id, rid = f"us-east-1:{name}", f"{A}role/{role}"
+        pid = f"arn:aws:cognito-identity:us-east-1:{ACCOUNT}:identitypool/{pool_id}"
+        self.records.append({
+            "_type": "IamRole", "_id": rid, "RoleName": role, "AttachedPolicies": [],
+            "InlinePolicies": {"p": {"Statement": [
+                {"Effect": "Allow", "Action": "iam:AttachRolePolicy", "Resource": "*"}]}},
+            "TrustPolicy": {"Statement": [{"Effect": "Allow",
+                "Principal": {"Federated": "cognito-identity.amazonaws.com"},
+                "Action": "sts:AssumeRoleWithWebIdentity",
+                "Condition": {"ForAnyValue:StringLike": {
+                    "cognito-identity.amazonaws.com:amr": "unauthenticated"}}}]}})
+        self.records.append({
+            "_type": "CognitoIdentityPool", "_id": pid, "Name": name, "Region": "us-east-1",
+            "PoolId": pool_id, "GuestAccess": True, "ClassicFlow": True, "GuestRole": rid})
+        self._record_path("guest_pool", pid, ["CAN_ASSUME", "HAS_ATTACHED", "GRANTS_ADMIN"])
+
     # New techniques go on the end, so the 5-path accounts already published stay identical.
     PLANTS = [plant_privesc_primitive, plant_passrole_launch, plant_public_bucket_cred,
-              plant_assume_chain, plant_github_oidc, plant_settings_cred]
+              plant_assume_chain, plant_github_oidc, plant_settings_cred,
+              plant_guest_pool]
 
 
 def generate(seed: int = 1, n_benign: int = 160, n_paths: int = 5) -> dict:
@@ -314,6 +334,15 @@ def to_terraform(scn: dict) -> dict[str, str]:
                     f'  bucket = aws_s3_bucket.{rid}.id\n  policy = {_heredoc(r["Policy"])}\n'
                     f'  depends_on = [aws_s3_bucket_public_access_block.{rid}_pab]\n}}')
 
+        elif t == "CognitoIdentityPool":
+            blocks.append(
+                f'resource "aws_cognito_identity_pool" "{rid}" {{\n'
+                f'  identity_pool_name               = "{r["Name"]}"\n'
+                f'  allow_unauthenticated_identities = true\n  allow_classic_flow               = true\n}}')
+            blocks.append(
+                f'resource "aws_cognito_identity_pool_roles_attachment" "{rid}" {{\n'
+                f'  identity_pool_id = aws_cognito_identity_pool.{rid}.id\n'
+                f'  roles            = {{ unauthenticated = aws_iam_role.{_tfid(r["GuestRole"])}.arn }}\n}}')
         elif t == "CodeBuildProject":
             hit = (r.get("CredentialHits") or [None])[0]
             owner = next((u for u in scn["records"] if hit and any(

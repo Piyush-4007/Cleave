@@ -8,11 +8,12 @@ Phase 6 Cytoscape viewer.
 from __future__ import annotations
 import datetime as _dt
 import json
+from collections import Counter
 from .endpoints import find_sinks, find_sources
 from .model import EXTERNAL
-from .search import MAX_HOPS, K_PER_PAIR, find_paths
+from .search import MAX_HOPS, K_PER_PAIR, find_paths, search_graph
 from .ranking import rank
-from .cut import minimum_cut, best_single_fix
+from .cut import best_single_fix, complete_cut
 from .plain import plain_summary
 
 # Graph node label -> the short type string the dashboard renders (icon + tag).
@@ -23,7 +24,8 @@ LABEL_TO_TYPE = {
     "SecurityGroup": "sg", "Subnet": "subnet", "Vpc": "vpc", "IamInstanceProfile": "profile",
     "Principal": "principal",
     "GlueJob": "glue", "SageMakerNotebook": "sagemaker", "CodeBuildProject": "codebuild",
-    "EcsService": "ecs", "EcsTaskDefinition": "ecs", "SsmParameter": "secret", "SnsTopic": "sns", "SqsQueue": "sqs", "EcrRepository": "ecr",
+    "EcsService": "ecs", "EcsTaskDefinition": "ecs", "LoadBalancer": "apigw",
+    "CognitoIdentityPool": "user", "EbsSnapshot": "ec2", "MachineImage": "ec2", "RdsSnapshot": "rds", "SsmParameter": "secret", "SnsTopic": "sns", "SqsQueue": "sqs", "EcrRepository": "ecr",
     "DynamoDbTable": "dynamodb", "ApiGatewayApi": "apigw", "EksCluster": "eks",
 }
 
@@ -36,9 +38,15 @@ def _scp_status(g) -> str:
 def analyze(g, max_hops: int = MAX_HOPS, k: int = K_PER_PAIR) -> dict:
     sources = find_sources(g)
     sinks = find_sinks(g)
-    paths = find_paths(g, sources, sinks, max_hops=max_hops, k=k)
+    sub = search_graph(g, sources, sinks)
+
+    def search(graph):
+        return find_paths(g, sources, sinks, max_hops=max_hops, k=k, sub=graph)
+
+    paths = search(sub)
     ranked = rank(paths, g)
-    cut = minimum_cut(paths)
+    cut = complete_cut(paths, sub, search)
+    listed = Counter((p.source.uid, p.sink.uid) for p in paths)
     fixes = best_single_fix(paths)
 
     # enrich each ranked path with node views (names, types, inspector detail) and a
@@ -72,6 +80,9 @@ def analyze(g, max_hops: int = MAX_HOPS, k: int = K_PER_PAIR) -> dict:
             "sinks_admin": sum(1 for s in sinks if s.kind == "ADMIN"),
             "sinks_sensitive_data": sum(1 for s in sinks if s.kind == "SENSITIVE_DATA"),
             "paths_found": len(ranked),
+            # pairs that reached the per-pair limit, so more routes exist than are listed
+            "pairs_at_limit": sum(1 for n in listed.values() if n >= k),
+            "routes_per_pair": k,
             "top_score": ranked[0]["ranking"]["score"] if ranked else 0,
             "best_single_fix": (
                 {"fix": fixes[0]["fix"], "breaks": fixes[0]["paths_cut"],

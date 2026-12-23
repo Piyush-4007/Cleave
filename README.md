@@ -66,11 +66,15 @@ evaluator + reachability) materialises the escalation edges → path search find
 to admin, scores it, and computes the minimum cut → remediation turns each cut edge into
 corrected Terraform (or honest guidance).
 
-- **What counts as a start.** `EXTERNAL` (internet-reachable resource, public bucket,
-  unauthenticated Lambda URL) and `ASSUMED_COMPROMISE` (any non-admin principal — "if this
+- **What counts as a start.** `EXTERNAL` (internet-reachable server or load balancer, public
+  bucket or snapshot, open API route or Lambda URL, Cognito guest access) and `ASSUMED_COMPROMISE` (any non-admin principal — "if this
   credential leaked, what could it reach?"). A principal that already holds `*:*` is the
   baseline and is not reported.
 - **Every edge has evidence** tied to a real attacker action.
+- **Reaching is not owning.** A step that would need a flaw in whatever runs behind a public
+  door is marked Possible, never Certain.
+- **Leaked keys** are looked for in service settings by default, and in stored contents if you
+  opt in ([details](docs/opt-in-credscan.md)).
 - **Reproducible.** Scoring weights and remediation costs live in `cleave/paths/policy.json`,
   editable by hand — any score is reproducible with a calculator.
 
@@ -93,7 +97,7 @@ corrected Terraform (or honest guidance).
 ## Status
 
 Reachability-ranked path search, minimum cut, remediation-to-Terraform, a GitHub merge
-gate, and a synthetic benchmark are all implemented; 385 backend tests. The desktop app
+gate, and a synthetic benchmark are all implemented; 481 backend tests. The desktop app
 ships the engine with an attack-path graph view and self-update.
 
 ## License

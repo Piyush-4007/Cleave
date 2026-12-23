@@ -36,6 +36,7 @@
   "remediation_costs": {
     "_comment": "Cost to cut each edge type = disruption of the fix, 1 (trivial) to 10 (removes real access). null = uncuttable (never proposed as a cut). Used as edge capacity in the minimum cut and as the denominator in best-single-fix ranking.",
     "CAN_REACH": 1,
+    "ROUTES_TO": 2,
     "CONTAINS_CREDENTIAL": 2,
     "CAN_READ": 3,
     "CAN_WRITE": 4,
@@ -54,6 +55,7 @@
   "remediation_fixes": {
     "_comment": "Plain-English fix per edge type, shown next to the cut. Phase 8 turns the chosen cut into an actual Terraform patch.",
     "CAN_REACH": "restrict the security group / remove the public IP so the internet cannot reach it",
+    "ROUTES_TO": "require a login on this route (an authorizer on the API, or a login action on the load balancer)",
     "CONTAINS_CREDENTIAL": "deactivate the exposed key and remove it from where it is stored",
     "CAN_READ": "scope the identity/bucket policy so this principal can no longer read it",
     "CAN_WRITE": "scope the policy so this principal can no longer modify it",

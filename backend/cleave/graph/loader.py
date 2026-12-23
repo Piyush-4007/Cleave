@@ -28,6 +28,8 @@ NODE_LABELS = {
     "EbsDefaults", "CloudTrailTrail", "CloudTrailStatus",
     # role-carrying workloads + resource-policy holders (1 Oct)
     "GlueJob", "SageMakerNotebook", "CodeBuildProject", "EcsService", "EcsTaskDefinition",
+    # ways in from the internet (v2 phase A4)
+    "LoadBalancer", "CognitoIdentityPool", "EbsSnapshot", "RdsSnapshot", "MachineImage",
     "SnsTopic", "SqsQueue", "EcrRepository",
     "DynamoDbTable", "ApiGatewayApi", "EksCluster",
     "ElasticIp", "NatGateway",
