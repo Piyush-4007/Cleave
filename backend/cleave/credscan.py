@@ -30,6 +30,18 @@ def scan_text(text: str) -> list[dict]:
     return list(seen.values())
 
 
+REDACTED = "<redacted>"
+
+
+def redact_env(variables: dict | None) -> dict[str, str]:
+    """Environment variables with every value removed. The names stay (they are what the
+    secret-in-env check reports) and so does any AWS key ID found in a value, because an ID
+    is what maps a leaked key to its owner. Collectors call this BEFORE a record is built:
+    records are written to disk and held in the graph, so a value must never reach one."""
+    return {name: ",".join(h["key_id"] for h in scan_text(str(value))) or REDACTED
+            for name, value in (variables or {}).items()}
+
+
 def access_key_owners(iam_records: list[dict]) -> dict[str, str]:
     """Map every known AccessKeyId -> the ARN of the user that owns it."""
     owners = {}

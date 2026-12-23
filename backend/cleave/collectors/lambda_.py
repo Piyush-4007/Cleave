@@ -1,6 +1,7 @@
 """Lambda collector — functions, execution roles, function URLs, env vars. Regional."""
 from __future__ import annotations
 from .base import collector, paginate
+from ..credscan import redact_env
 
 
 @collector("lambda")
@@ -21,7 +22,7 @@ def collect(ctx) -> list[dict]:
                     "FunctionName": name, "Arn": fn["FunctionArn"],
                     "Role": fn.get("Role"), "Runtime": fn.get("Runtime"),
                     "FunctionUrlAuthType": url_auth,
-                    "EnvVars": (fn.get("Environment") or {}).get("Variables", {}),
+                    "EnvVars": redact_env((fn.get("Environment") or {}).get("Variables")),
                 })
         except Exception:  # noqa: BLE001
             pass  # keep what this region yielded before the failure

@@ -77,3 +77,37 @@ def test_collect_skips_credscan_when_disabled(monkeypatch, tmp_path):
     assert summary["credscan_findings"] == 0
     import json, pathlib
     assert json.loads((pathlib.Path(tmp_path) / "_credentials.json").read_text()) == []
+
+
+# ---- environment variables: names and key IDs only, never values -----------------------
+
+def test_redact_env_keeps_names_and_key_ids_only():
+    from cleave.credscan import REDACTED, redact_env
+    out = redact_env({"DB_PASSWORD": "hunter2", "CFG": "id=AKIAABCDEFGHIJKLMNOP secret=s3cr3t"})
+    assert out == {"DB_PASSWORD": REDACTED, "CFG": "AKIAABCDEFGHIJKLMNOP"}
+    assert redact_env(None) == {}
+
+
+def test_lambda_collector_never_returns_an_env_value():
+    import json
+    from cleave.collectors.lambda_ import collect
+
+    class Lam:
+        def get_paginator(self, _):
+            fn = {"FunctionName": "f", "FunctionArn": "arn:f",
+                  "Environment": {"Variables": {"DB_PASSWORD": "hunter2"}}}
+            return type("P", (), {"paginate": lambda self, **k: [{"Functions": [fn]}]})()
+
+        def get_function_url_config(self, **_):
+            raise RuntimeError("no url")
+
+    class Ctx:
+        def client(self, *_):
+            return Lam()
+
+        def per_region(self, f):
+            return f("us-east-1")
+
+    recs = collect(Ctx())
+    assert recs[0]["EnvVars"].keys() == {"DB_PASSWORD"}
+    assert "hunter2" not in json.dumps(recs)
