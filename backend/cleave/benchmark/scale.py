@@ -8,11 +8,9 @@ Times exclude collection: that is network time, measured by a live scan.
 """
 from __future__ import annotations
 import json
-import resource
 import sys
 import time
 
-from ..paths.access import access_edges  # noqa: F401 - imported so first-use cost is not timed
 from ..paths.analysis import analyze
 from ..paths.endpoints import find_sinks, find_sources
 from ..paths.graphview import graph_from_records
@@ -45,7 +43,11 @@ def measure(size: int, seed: int = 1) -> dict:
     out["recall"] = round(sum(m["source"] in found for m in scn["manifest"]) / len(scn["manifest"]), 3)
     planted_uids = scn["planted_resources"]
     out["precision"] = round(sum(bool(planted_uids & set(p.nodes)) for p in paths) / max(1, len(paths)), 3)
-    out["peak_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+    try:
+        import resource                     # Linux and macOS only; the desktop build is Windows
+        out["peak_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+    except ImportError:
+        out["peak_mb"] = None
     return out
 
 
